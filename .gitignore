@@ -101,3 +101,7 @@ admin/
 
 AGENTS.md
 .agents/
+
+# local-only: personal Claude Code settings; Zenodo deposit drafts (published on Zenodo)
+.claude/settings.local.json
+zenodo_draft/
