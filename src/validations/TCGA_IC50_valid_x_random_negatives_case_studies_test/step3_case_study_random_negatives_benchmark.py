@@ -48,7 +48,10 @@ Design
   counts of the pool in the bins cut by the positive scores, which fixes every metric.
   'exact' = the whole pool as negatives.
 - Aggregation: 'per_disease' = mean over the three diseases of the disease metric (primary);
-  'per_positive' = mean over all positives pooled (each against its own disease's negatives).
+  'per_positive' = mean over all positives pooled (each against its own disease's negatives,
+  identical to pooling after within-disease percentile normalization); 'pooled_raw' = exact
+  single-table pooling of all (drug, disease) raw scores across the three diseases into one
+  unified ranking without within-disease normalization (tests cross-disease score calibration).
   For MC rows, per draw then mean and 2.5 / 97.5 percentiles over draws.
 - Random-positive null (exact scheme): each present positive gets q ~ U(0, 1) independently, missing
   positives keep q = 1, N_NULL draws (seed SEED + 1), same aggregation; one-sided p =
@@ -494,7 +497,9 @@ def main():
     variants = [(rep, summ, f) for rep in REPRESENTATIONS for summ in SUMMARIES for f in PFILTERS
                 if not (summ == 'TSR' and f == 'bh05f')]
     schemes = [('exact', None)] + [(f'1:{r}', r) for r in RATIOS]
-    dis_rows, pos_rows, agg_rows = [], [], []
+    dis_rows, pos_rows, agg_rows, pooled_comp_rows = [], [], [], []
+    pooled_null_rng = np.random.default_rng(SEED + 2)
+    max_pooled_sklearn_diff = 0.0
     for universe in ('full', 'shared'):
         for v in variants:
             rep, summ, f = v
@@ -502,6 +507,8 @@ def main():
             per_dis_rec = {sch: [] for sch, _ in schemes}
             per_dis_metric = {sch: [] for sch, _ in schemes}
             per_dis_miss = []
+            per_dis_ps, per_dis_neg = [], []
+            neg_stats = {}
             for slug in CASE_STUDIES:
                 d = data[slug]
                 r = d['rk'][v]
@@ -524,6 +531,13 @@ def main():
                 if len(ps) == 0:
                     continue
                 per_dis_miss.append(np.isnan(ps))
+                per_dis_ps.append(ps)
+                per_dis_neg.append(neg)
+                if len(neg):
+                    q25, q50, q75 = np.percentile(neg, [25, 50, 75])
+                    neg_stats[slug] = (float(q50), float(q25), float(q75))
+                else:
+                    neg_stats[slug] = (np.nan, np.nan, np.nan)
                 for sch, ratio in schemes:
                     if ratio is None:
                         L, T = disease_q(ps, neg)
@@ -549,6 +563,7 @@ def main():
                             pos_rows.append({'universe': universe, 'representation': rep, 'summary': summ,
                                              'pfilter': f, 'disease': slug, 'positive': n, 'drug_key': k,
                                              'q_negative_pool': qq, 'missing_from_variant': bool(qq == 1 and k not in set(r['drug_key']))})
+            exact_pd, exact_pp = None, None
             for sch, ratio in schemes:
                 if not per_dis_metric[sch]:
                     continue
@@ -556,6 +571,8 @@ def main():
                 qa = np.concatenate(per_dis_q[sch], axis=-1)
                 reca = {fr: np.concatenate([r_[fr] for r_ in per_dis_rec[sch]], axis=-1) for fr in TOP_FRACS}
                 pp_m = summarise(qa, reca)
+                if ratio is None:
+                    exact_pd, exact_pp = pd_m, pp_m
                 for agg, mm in (('per_disease', pd_m), ('per_positive', pp_m)):
                     row = {'universe': universe, 'representation': rep, 'summary': summ, 'pfilter': f,
                            'variant': f'{rep}|{summ}|{f}', 'scheme': sch, 'aggregation': agg,
@@ -587,7 +604,65 @@ def main():
                     row['complexity'] = (COMPLEXITY['rep'][rep] + COMPLEXITY['summary'][summ] +
                                          COMPLEXITY['pfilter'][f])
                     agg_rows.append(row)
+            # True single-table (drug, disease) pooled raw-score aggregation (exact)
+            if per_dis_ps:
+                ps_all = np.concatenate(per_dis_ps)
+                neg_all = np.concatenate(per_dis_neg)
+                L_pool, T_pool = disease_q(ps_all, neg_all)
+                q_pool, rec_pool = metrics_from_counts(ps_all, L_pool[None], T_pool[None], len(neg_all))
+                pooled_m = summarise(q_pool, rec_pool)
+                y_true = np.concatenate([np.ones(len(ps_all), dtype=int), np.zeros(len(neg_all), dtype=int)])
+                fill_val = float(np.nanmax(neg_all) + 1e6) if len(neg_all) else 1e6
+                ps_sk = np.where(np.isnan(ps_all), fill_val, ps_all)
+                sk_auroc = float(roc_auc_score(y_true, -np.concatenate([ps_sk, neg_all])))
+                max_pooled_sklearn_diff = max(max_pooled_sklearn_diff, abs(float(pooled_m['auroc'].mean()) - sk_auroc))
+                miss = np.concatenate(per_dis_miss)
+                comp_c = COMPLEXITY['rep'][rep] + COMPLEXITY['summary'][summ] + COMPLEXITY['pfilter'][f]
+                prow = {'universe': universe, 'representation': rep, 'summary': summ, 'pfilter': f,
+                        'variant': f'{rep}|{summ}|{f}', 'scheme': 'exact', 'aggregation': 'pooled_raw',
+                        'n_diseases': len(per_dis_ps), 'n_positives': len(ps_all)}
+                for k in METRICS:
+                    prow[k] = float(pooled_m[k].mean())
+                nul_p = null_metrics(per_dis_miss, 'per_positive', pooled_null_rng)
+                for k in ('auroc', PRIMARY):
+                    prow[f'{k}_null_mean'] = float(nul_p[k].mean())
+                    prow[f'{k}_p_vs_random_positives'] = float(((nul_p[k] >= prow[k] - 1e-12).sum() + 1) / (N_NULL + 1))
+                prow['positive_coverage'] = float(1 - miss.mean())
+                prow['complexity'] = comp_c
+                agg_rows.append(prow)
+                crow = {'universe': universe, 'representation': rep, 'summary': summ, 'pfilter': f,
+                        'variant': f'{rep}|{summ}|{f}', 'complexity': comp_c,
+                        'n_positives': len(ps_all), 'n_negatives_pooled': len(neg_all),
+                        'positive_coverage': float(1 - miss.mean()),
+                        'per_disease_auroc': float(exact_pd['auroc'].mean()),
+                        'per_positive_auroc': float(exact_pp['auroc'].mean()),
+                        'pooled_raw_auroc': float(pooled_m['auroc'].mean()),
+                        'pooled_raw_auroc_p': prow['auroc_p_vs_random_positives'],
+                        'per_disease_pauroc_fpr10': float(exact_pd[PRIMARY].mean()),
+                        'per_positive_pauroc_fpr10': float(exact_pp[PRIMARY].mean()),
+                        'pooled_raw_pauroc_fpr10': float(pooled_m[PRIMARY].mean()),
+                        'pooled_raw_pauroc_fpr10_p': prow[f'{PRIMARY}_p_vs_random_positives'],
+                        'pooled_raw_recall_top5pct': float(pooled_m['recall_top5pct'].mean()),
+                        'pooled_raw_recall_top10pct': float(pooled_m['recall_top10pct'].mean()),
+                        'pooled_raw_median_pos_percentile': float(pooled_m['median_pos_percentile'].mean())}
+                for slug in CASE_STUDIES:
+                    med, q25, q75 = neg_stats.get(slug, (np.nan, np.nan, np.nan))
+                    crow[f'neg_med_{slug}'] = med
+                    crow[f'neg_q25_{slug}'] = q25
+                    crow[f'neg_q75_{slug}'] = q75
+                pooled_comp_rows.append(crow)
         print(f'universe {universe}: done', flush=True)
+
+    checks = pd.concat([checks, pd.DataFrame([{
+        'check': 'pooled_raw AUROC = sklearn roc_auc_score(-score) across 84 universe x variant tables',
+        'value': max_pooled_sklearn_diff,
+        'pass': bool(max_pooled_sklearn_diff <= 1e-12),
+    }])], ignore_index=True)
+    checks.to_csv(OUT_DIR / 'step3_checks.tsv', sep='\t', index=False, float_format='%.6g')
+    if not checks['pass'].all():
+        raise SystemExit('pooled_raw sklearn check failed')
+    pd.DataFrame(pooled_comp_rows).to_csv(OUT_DIR / 'step3_pooled_drug_disease_comparison.tsv',
+                                          sep='\t', index=False, float_format='%.6g')
 
     sel = pd.DataFrame(agg_rows)
     dis = pd.DataFrame(dis_rows)
