@@ -912,6 +912,90 @@ def fig9_pooled_raw_and_calibration(comp_df, sel_df):
     plt.close(fig)
 
 
+# ------------------------------------------------------------------ Fig 10: DEG Completeness (corrected vs binchen_r)
+def fig10_deg_completeness(deg_ms, deg_pd, mith_ms):
+    fig, axes = plt.subplots(1, 3, figsize=(19.0, 7.0), gridspec_kw={'width_ratios': [1.25, 1.25, 0.95]})
+
+    rep_cols = {
+        'DEG': '#1f4e9c',
+        'DEG__binchen_r': '#c0392b',
+        'DEG_LM': '#16a085',
+    }
+    full_order = None
+    for idx, (u, let, subtitle) in enumerate((
+        ('shared', 'a', 'Shared universe (3,077 drugs, 12 pos)'),
+        ('full', 'b', 'Full universe (12,438 inst / 3,221 TSR; 22 / 12 pos)'),
+    )):
+        ax = axes[idx]
+        b_pd = deg_ms[(deg_ms['universe'] == u) & (deg_ms['aggregation'] == 'per_disease') & (deg_ms['pfilter'] == 'none')]
+        ex = b_pd[b_pd['scheme'] == 'exact'].sort_values('auroc', ascending=True).reset_index(drop=True)
+        mc50 = b_pd[b_pd['scheme'] == '1:50'].set_index('variant').loc[ex['variant']]
+        pp = deg_ms[(deg_ms['universe'] == u) & (deg_ms['aggregation'] == 'per_positive') & (deg_ms['scheme'] == 'exact')].set_index('variant').loc[ex['variant']]
+        pr = deg_ms[(deg_ms['universe'] == u) & (deg_ms['aggregation'] == 'pooled_raw') & (deg_ms['scheme'] == 'exact')].set_index('variant').loc[ex['variant']]
+        if u == 'full':
+            full_order = ex['variant'].tolist()
+
+        y = np.arange(len(ex))
+        ax.axvspan(0.0, 0.50, color='#f2dede', alpha=0.35, zorder=0)
+        ax.axvline(0.50, color='#c0392b', ls='--', lw=1.0, zorder=1)
+
+        # MITHrIL reference lines
+        m_ex = mith_ms[(mith_ms['universe'] == u) & (mith_ms['scheme'] == 'exact') & (mith_ms['aggregation'] == 'per_disease')].set_index('variant')
+        m_top = float(m_ex.loc['mith|wsRGES|none', 'auroc'])
+        m_pick = float(m_ex.loc['mith_LM|sRGES|none' if u == 'shared' else 'mith|TSR|none', 'auroc'])
+        ax.axvline(m_top, color='#1f4e9c', ls=':', lw=1.4, zorder=2, label=f'mith | wsRGES ({m_top:.3f})')
+        pick_lbl = f'mith_LM | sRGES ({m_pick:.3f})' if u == 'shared' else f'mith | TSR ({m_pick:.3f})'
+        ax.axvline(m_pick, color='#27ae60', ls='-.', lw=1.3, zorder=2, label=f'Step 3 MITHrIL pick: {pick_lbl}')
+
+        ax.hlines(y + 0.16, mc50['auroc_lo'], mc50['auroc_hi'], color='0.45', lw=2.0, zorder=2)
+        ax.scatter(pp['auroc'], y - 0.14, marker='D', facecolors='none', edgecolors='#16a085', s=28, lw=1.1, zorder=3)
+        ax.scatter(pr['auroc'], y - 0.27, marker='^', facecolors='none', edgecolors='#7d3c98', s=28, lw=1.1, zorder=3)
+        ax.scatter(ex['auroc'], y, c=[rep_cols[r] for r in ex['representation']], s=50, edgecolors='white', lw=0.5, zorder=4)
+
+        for yi, (_, r) in enumerate(ex.iterrows()):
+            hi = max(float(r['auroc']), float(mc50.loc[r['variant'], 'auroc_hi']), float(pp.loc[r['variant'], 'auroc']))
+            ax.text(hi + 0.012, yi, f"{r['auroc']:.3f} (pAU {r['pauroc_fpr10']:.2f})", va='center', ha='left', fontsize=7.2, color='#1b1f23')
+
+        ax.set_yticks(y)
+        ax.set_yticklabels([v.replace('|none', '').replace('|', ' | ') for v in ex['variant']], fontsize=8.0)
+        ax.set_xlim(0.10, 0.94)
+        ax.set_ylim(-0.6, len(ex) - 0.4)
+        ax.set_xlabel('Exact AUROC (0–1, higher = better)', fontsize=9.0)
+        ax.set_title(f'{let}) {subtitle}\n(unfiltered DEG & DEG_LM, corrected vs binchen_r)', fontsize=9.4)
+        ax.grid(True, ls='--', color='0.82')
+        if idx == 0:
+            handles = [
+                Line2D([0], [0], marker='o', color='w', markerfacecolor='#1f4e9c', markersize=7, label='DEG (corrected / TSR)'),
+                Line2D([0], [0], marker='o', color='w', markerfacecolor='#c0392b', markersize=7, label='DEG__binchen_r (Chen 2017 R offsets)'),
+                Line2D([0], [0], marker='o', color='w', markerfacecolor='#16a085', markersize=7, label='DEG_LM (TSR only)'),
+                Line2D([0], [0], marker='D', color='w', markeredgecolor='#16a085', markerfacecolor='none', markersize=5.5, label='per_positive exact'),
+                Line2D([0], [0], marker='^', color='w', markeredgecolor='#7d3c98', markerfacecolor='none', markersize=5.8, label='pooled_raw exact'),
+                Line2D([0], [0], color='#1f4e9c', ls=':', lw=1.4, label=f'mith | wsRGES ref ({m_top:.3f})'),
+            ]
+            ax.legend(handles=handles, fontsize=7.4, loc='upper center', bbox_to_anchor=(0.5, -0.14), ncol=2, framealpha=0.95)
+        else:
+            ax.legend(fontsize=7.4, loc='upper center', bbox_to_anchor=(0.5, -0.14), ncol=1, framealpha=0.95)
+
+    # Panel (c): Per-disease exact AUROC heatmap on full universe (same row order as panel b)
+    ax = axes[2]
+    d = deg_pd[(deg_pd['universe'] == 'full') & (deg_pd['scheme'] == 'exact') & (deg_pd['pfilter'] == 'none')].copy()
+    d['variant'] = d['representation'] + '|' + d['summary'] + '|' + d['pfilter']
+    mat = d.pivot(index='variant', columns='disease', values='auroc').reindex(full_order)[list(CASE_STUDIES)]
+    im = ax.imshow(mat.values, aspect='auto', cmap='viridis', origin='lower', vmin=0.0, vmax=1.0)
+    ax.set_xticks(range(3))
+    ax.set_xticklabels(['Asthma\n(n=18/9)', 'IPF\n(n=2)', 'ALS\n(n=2/1)'], fontsize=8.5)
+    ax.set_yticks(np.arange(len(full_order)))
+    ax.set_yticklabels([])
+    annotate_heatmap(ax, mat.values, fmt_fn=lambda _i, _j, v: f'{v:.2f}', light_fn=lambda v: v > 0.58, fontsize=7.8)
+    ax.set_title('c) Full-universe exact AUROC\nper disease (ordered as panel b)', fontsize=9.4)
+    ax.grid(False)
+    fig.colorbar(im, ax=ax, fraction=0.045, pad=0.03)
+
+    fig.tight_layout()
+    fig.savefig(IMG_DIR / 'step3_fig10_deg_completeness.png', dpi=200, bbox_inches='tight')
+    plt.close(fig)
+
+
 def main():
     apply_style()
     IMG_DIR.mkdir(parents=True, exist_ok=True)
@@ -964,6 +1048,13 @@ def main():
 
     fig9_pooled_raw_and_calibration(comp_df, sel_df)
     print('wrote fig9', flush=True)
+
+    deg_ms_p = OUT_DIR / 'step3_deg_model_selection.tsv'
+    if deg_ms_p.exists():
+        deg_ms = pd.read_csv(deg_ms_p, sep='\t')
+        deg_pd = pd.read_csv(OUT_DIR / 'step3_deg_per_disease_metrics.tsv', sep='\t')
+        fig10_deg_completeness(deg_ms, deg_pd, ms_df)
+        print('wrote fig10', flush=True)
 
 
 if __name__ == '__main__':
