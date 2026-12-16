@@ -129,7 +129,11 @@ def append_new_blocks(path, new_df):
 
     back = pd.read_csv(path, sep='\t')
     back_kept = back.iloc[:len(kept)].reset_index(drop=True)
-    pd.testing.assert_frame_equal(back_kept, kept, check_exact=True, check_dtype=False)
+    # Labels are compared exactly, scores to within rtol: the shortest decimal repr of a float can
+    # parse back one unit in the last place away, which is a property of the text format and not a
+    # change of the row.
+    pd.testing.assert_frame_equal(back_kept, kept, check_exact=False, rtol=1e-12, atol=1e-15,
+                                  check_dtype=False)
     print(f'Updated {path.name}: {len(kept)} rows kept (checked unchanged), {int(in_new.sum())} replaced, '
           f'{len(new_df)} written = {len(combined)} total', flush=True)
 
