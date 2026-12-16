@@ -14,7 +14,7 @@ signatures collapsed per drug before CS (cell_line 'all').
 from pathlib import Path
 import pickle
 from local import BASE_DIR
-from datetime import datetime
+from datetime import datetime, timedelta
 # !! IMPORTANT: keep spaces around '=' and spaces before cmments for pipeline to work  
 
 
@@ -294,18 +294,26 @@ def make_cs_filename(cs_mith, cs_on_LM, CS_ON_PATHWAYS, CS_METHOD, cs_out=None):
         (i.e. the disease_run_name dictated by this conf.py). The wrapper
         passes its own cs_out so non-default landmark_disease lands in the
         right directory.
+
+    The name is unique within cs_out: the timestamp is advanced by one second
+    until it names a file that does not exist, so a run never overwrites a
+    stored one when several runs share the same second.
     """
     if cs_out is None:
         cs_out = CS_OUT
-    now = datetime.now()
-    datetime_string = now.strftime("%d_%m_%Y_%H_%M")
     mith = "_mith" if cs_mith == 1 else "_DEG"
     LM = "_LM" if cs_on_LM == 1 else ""
     pathways = "_pw" if CS_ON_PATHWAYS == 1 else ""
     score = "_"+CS_METHOD
-    cs_filename = datetime_string + mith + LM + pathways + score + "_connectivity_score.tsv"
+    now = datetime.now()
+    while True:
+        datetime_string = now.strftime("%d_%m_%Y_%H_%M_%S")
+        cs_filename = datetime_string + mith + LM + pathways + score + "_connectivity_score.tsv"
+        connectivity_dataset_filename = cs_out / cs_filename
+        if not connectivity_dataset_filename.exists():
+            break
+        now += timedelta(seconds=1)
 
-    connectivity_dataset_filename = cs_out / cs_filename
     cs_id = Path(cs_filename).stem
     return connectivity_dataset_filename, cs_id
 

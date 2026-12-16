@@ -92,7 +92,9 @@ def run_connectivity_score_drugs_batch(disease_run_name, mith, drugs_list, n, i1
                                        CS_METHOD, CS_IN_DRUG, CS_IN_DISEASE, LINCS_BC_DATA,
                                        CS_OUT, n_jobs,
                                        rank_on='magnitude', save_file=False, cs_on_LM=False,
-                                       cs_on_pathways=False, drug_collapsed=False):
+                                       cs_on_pathways=False, drug_collapsed=False,
+                                       n_iterations=1000, disease_signature_source=None,
+                                       disease_signature_tsr_dir=None):
     '''
     wrapper function to load disease and drug data (for a batch of drugs in drugs_list[i1:i2]),
     and calculate their connectivity score, for given drugs and LINCS drug perturbation times.
@@ -129,7 +131,9 @@ def run_connectivity_score_drugs_batch(disease_run_name, mith, drugs_list, n, i1
 
     # load disease signature:
     disease_signature=load_disease_signature(disease_run_name, cs_input_dir=CS_IN_DISEASE,
-                                             mith=mith, pathway=cs_on_pathways)
+                                             mith=mith, pathway=cs_on_pathways,
+                                             source=disease_signature_source,
+                                             tsr_dir=disease_signature_tsr_dir)
 
     #log variable
     run_stats['n_disease_before_common'] = len(disease_signature)
@@ -194,7 +198,8 @@ def run_connectivity_score_drugs_batch(disease_run_name, mith, drugs_list, n, i1
         # Calculate connectivity score between drug and disease:
         cscore, p_value = calc_connectivity_score_with[CS_METHOD](
             disease_signature, \
-            drug_signature[columns_of_interest], rank_on=rank_on, id_col=id_col)
+            drug_signature[columns_of_interest], rank_on=rank_on, id_col=id_col,
+            n_iterations=n_iterations)
 
         # Calculate other correlations (between common genes)
         disease_signature_value=disease_signature[singature_uom]
@@ -269,7 +274,10 @@ def run_cs_batch_for_conf(
     CS_IN_DRUG=None,
     CS_IN_DISEASE=None,
     DISEASE=None,
-    drug_collapsed=None
+    drug_collapsed=None,
+    n_iterations=1000,
+    disease_signature_source=None,
+    disease_signature_tsr_dir=None
 ):
     """
     Run cs_batch for a single hyperparameter configuration.
@@ -346,14 +354,18 @@ def run_cs_batch_for_conf(
         delayed(run_connectivity_score_drugs_batch)(
             disease_run_name, mith, drugs_list, n, i1, i2,
             CS_METHOD, CS_IN_DRUG, CS_IN_DISEASE, LINCS_BC_DATA, CS_OUT, n_jobs,
-            cs_on_LM=lm_flag, cs_on_pathways=CS_ON_PATHWAYS, drug_collapsed=drug_collapsed)
+            cs_on_LM=lm_flag, cs_on_pathways=CS_ON_PATHWAYS, drug_collapsed=drug_collapsed,
+            n_iterations=n_iterations, disease_signature_source=disease_signature_source,
+            disease_signature_tsr_dir=disease_signature_tsr_dir)
         for n, (i1, i2) in enumerate(parallel_indexes))
 
     if last_chunk_size > 0:
         last_batch = run_connectivity_score_drugs_batch(
             disease_run_name, mith, drugs_list, (n_jobs + 1), i2, len(drugs_list),
             CS_METHOD, CS_IN_DRUG, CS_IN_DISEASE, LINCS_BC_DATA, CS_OUT, n_jobs,
-            cs_on_LM=lm_flag, cs_on_pathways=CS_ON_PATHWAYS, drug_collapsed=drug_collapsed)
+            cs_on_LM=lm_flag, cs_on_pathways=CS_ON_PATHWAYS, drug_collapsed=drug_collapsed,
+            n_iterations=n_iterations, disease_signature_source=disease_signature_source,
+            disease_signature_tsr_dir=disease_signature_tsr_dir)
         results.append(last_batch)
 
     # build dataframe

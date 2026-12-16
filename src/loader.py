@@ -377,7 +377,8 @@ def standardize_disease_signature(df, source):
     out["adj.p.value"] = pd.to_numeric(out["adj.p.value"], errors="coerce")
     return out.dropna(subset=["gene_id", "DE_log2_FC"])
 
-def load_disease_signature(disease, cs_input_dir=None, mith=False, pathway=False, source=None):
+def load_disease_signature(disease, cs_input_dir=None, mith=False, pathway=False, source=None,
+                           tsr_dir=None):
     """
     Load disease signature and return a standardized dataframe.
 
@@ -393,11 +394,19 @@ def load_disease_signature(disease, cs_input_dir=None, mith=False, pathway=False
         landmark_disease reads from the right subdir
         (LIHC_LM/ instead of LIHC/, etc.). Mirrors the cs_input_dir arg
         of load_single_signature_cs_input.
+
+    tsr_dir: optional Path, the directory of the 'tsr' source. If None,
+        falls back to module-level TSR_OUT_DISEASE (the path computed from
+        conf.py defaults, i.e. the directory of conf.DISEASE). A caller that
+        loads signatures of several diseases in one process passes the
+        directory of each one, as it does with cs_input_dir.
     """
     source = DISEASE_SIGNATURE_SOURCE if source is None else source
     signature = "_signature.csv" if not pathway else "_pathways.tsv"
     if cs_input_dir is None:
         cs_input_dir = CS_IN_DISEASE
+    if tsr_dir is None:
+        tsr_dir = TSR_OUT_DISEASE
 
     if mith:
         filename = cs_input_dir / f"{disease}_mith3{signature}"
@@ -405,7 +414,7 @@ def load_disease_signature(disease, cs_input_dir=None, mith=False, pathway=False
 
     else:
         if source == "tsr":
-            filename = TSR_OUT_DISEASE / f"{disease}_signature_gene_id.csv"
+            filename = tsr_dir / f"{disease}_signature_gene_id.csv"
             df = pd.read_csv(filename, sep=";", decimal=",", dtype={"gene_id": "str"})
             return standardize_disease_signature(df, source="tsr")
 

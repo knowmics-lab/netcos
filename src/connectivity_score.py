@@ -366,7 +366,7 @@ def montecarlo_connectivity_disease_sorted(s_up, s_down, r, n_iterations=1000, s
     return random_RGES_list
 
 def bin_chen_connectivity(disease_signature, drug_signature, rank_on='magnitude', id_col='gene_id',\
-    drug_ranking_col_name=None, disease_ranking_col_name=None):
+    drug_ranking_col_name=None, disease_ranking_col_name=None, n_iterations=1000):
     '''
     calculates the Reverse Gene Expression Score (RGES), a
    connectivity score, as defined in Bin, Chen, 2017
@@ -376,10 +376,14 @@ def bin_chen_connectivity(disease_signature, drug_signature, rank_on='magnitude'
         - rank_on: str ranking column. default='magnitude' 
                 options: {'p_value', 'magnitude'}. Do not change unless you
                 know what you're doing'
+        - n_iterations: int, number of Monte Carlo draws of the null. 0 (or None)
+                skips the simulation and returns p_value = NaN; the RGES itself
+                is unaffected.
                     
     Output:
         -   measured_RGES: float, calculated RGES value
-        -   p_value: float, p-value from Monte Carlo simulation
+        -   p_value: float, p-value from Monte Carlo simulation, NaN when
+            n_iterations is 0
     '''
     
     if drug_ranking_col_name is None or disease_ranking_col_name is None:
@@ -407,13 +411,15 @@ def bin_chen_connectivity(disease_signature, drug_signature, rank_on='magnitude'
     
     # Calculate two tailed p-value (no assumption on the direction of RGES 
     # between disease and drug) for measured RGES, using random sampling:
-    n_iterations=1000 
+    if not n_iterations:
+        return measured_RGES, np.nan
+
     random_RGES_list = montecarlo_connectivity(s_up, s_down, r, n_iterations, score_type='bin_chen')
     p_value=np.sum(np.abs(np.array(random_RGES_list))>np.abs(measured_RGES))/n_iterations
     return measured_RGES, p_value
 
 def bin_chen_connectivity_sorted(disease_signature, drug_signature, rank_on='magnitude', id_col='gene_id',\
-    drug_ranking_col_name=None,    disease_ranking_col_name=None):
+    drug_ranking_col_name=None,    disease_ranking_col_name=None, n_iterations=1000):
     '''
     calculates the Reverse Gene Expression Score (RGES), a
    connectivity score, as defined in Bin, Chen, 2017
@@ -454,7 +460,9 @@ def bin_chen_connectivity_sorted(disease_signature, drug_signature, rank_on='mag
     
     # Calculate two tailed p-value (no assumption on the direction of RGES 
     # between disease and drug) for measured RGES, using random sampling:
-    n_iterations=1000 
+    if not n_iterations:
+        return measured_RGES, np.nan
+
     random_RGES_list = montecarlo_connectivity(s_up, s_down, r, n_iterations, score_type='bin_chen')
     p_value=np.sum(np.abs(np.array(random_RGES_list))>np.abs(measured_RGES))/n_iterations
     return measured_RGES, p_value
