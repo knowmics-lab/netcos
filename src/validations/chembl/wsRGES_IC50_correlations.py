@@ -139,6 +139,10 @@ LINE_COLLAPSES = ['best', 'srges']
 IC50_COLLAPSES = ['best', 'median']
 CS_TH, IC50_TH = -1.5, 10.0  # thresholds of the existing grid
 CS_CUTOFF = pd.Timestamp('2026-05-11')  # bin_chen runs before this date are not used
+# Per-instance runs are selected only from CS_KS_CUTOFF on: from that run on connectivity_score
+# .rank_genes returns the KS positions 1..r of Lamb 2006 / Chen 2017 (compute_KS pairs them with
+# j = 1..s). The reference rows of conf.chembl_val_log_filename are gated by CS_CUTOFF alone.
+CS_KS_CUTOFF = pd.Timestamp('2026-11-18 09:27:36')
 LOG_APPEND = False  # True appends the all-line rows to conf.chembl_val_log_filename
 N_BOOT, BOOT_SEED = 5000, 0
 BOOT_ORDER = ['wsRGES', 'wsRGES_chen2017w', 'sRGES_all', 'best_all', 'srges', 'best']
@@ -157,7 +161,7 @@ def load_instances(cancer, label, cells):
         except (FileNotFoundError, ValueError):
             missing.append(c)
             continue
-        if pd.to_datetime(run_id[:16], format='%d_%m_%Y_%H_%M') < CS_CUTOFF:
+        if pd.to_datetime(run_id[:16], format='%d_%m_%Y_%H_%M') < CS_KS_CUTOFF:
             missing.append(c)
             continue
         parts.append(df[['LINCS_id', 'connectivity_score']])
