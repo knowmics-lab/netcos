@@ -7,26 +7,26 @@ Design
 Reads the tabular outputs of step3_case_study_random_negatives_benchmark.py and renders eight
 multi-panel figures in the house matplotlib style (lfs_style):
 1. step3_fig1_universes_and_retention.png: compound universes, negative-pool cleaning, variant
-   negative-pool sizes, and recovered positive counts across all 42 MITHrIL variants in the shared
+   negative-pool sizes, and recovered positive counts across all MITHrIL variants in the shared
    and full universes.
-2. step3_fig2_auroc_shared.png: overall AUROC across all 42 variants on the shared universe
+2. step3_fig2_auroc_shared.png: overall AUROC across all variants on the shared universe
    (exact per_disease and per_positive, 1:50 and 1:10 random-negative 95% intervals, random-positive
    null means, AUROC = 0.50 eligibility threshold, per-disease exact AUROC heatmap, and Recall@top
    5% / 10%).
-3. step3_fig3_auroc_full.png: overall AUROC across all 42 variants on the full universe, with
+3. step3_fig3_auroc_full.png: overall AUROC across all variants on the full universe, with
    per-disease exact AUROC and per-disease median positive percentile heatmaps.
-4. step3_fig4_pauroc_shared.png: normalised partial AUROC (FPR <= 0.10) across all 42 variants on
+4. step3_fig4_pauroc_shared.png: normalised partial AUROC (FPR <= 0.10) across all variants on
    the shared universe, showing the one-standard-error selection band, per_positive comparison,
    1:50 and 1:10 intervals, per-disease exact pAUROC, and per-disease median positive percentile.
-5. step3_fig5_pauroc_full.png: normalised partial AUROC (FPR <= 0.10) across all 42 variants on the
+5. step3_fig5_pauroc_full.png: normalised partial AUROC (FPR <= 0.10) across all variants on the
    full universe, with the one-standard-error band, per-disease pAUROC, and Recall@top 5% / 10%.
 6. step3_fig6_tradeoff_and_1se_rule.png: overall AUROC versus partial AUROC (FPR <= 0.10) in both
    universes, and leave-one-positive-out jackknife intervals plus random-positive p-values across
    model complexity tiers.
 7. step3_fig7_positive_ranks_shared.png: exact negative-pool percentile (100 x q) of all 12 shared
-   positives across all 42 variants, highlighting top-10% hits (q <= 0.10) and missing positives.
+   positives across all variants, highlighting top-10% hits (q <= 0.10) and missing positives.
 8. step3_fig8_positive_ranks_full_and_mc.png: exact negative-pool percentile (100 x q) of all 22
-   full-universe positives across all 42 variants (panel a) and per-disease exact vs 1:10 vs 1:50
+   full-universe positives across all variants (panel a) and per-disease exact vs 1:10 vs 1:50
    Monte Carlo sensitivity on unfiltered and p-filtered variants (panel b).
 
 Inputs
@@ -67,12 +67,8 @@ IMG_DIR = conf.IMG_DIR / 'validations' / SLUG
 
 CASE_STUDIES = ('asthma_GSE152004', 'ipf', 'als_NYGC')
 DIS_SHORT = {'asthma_GSE152004': 'Asthma', 'ipf': 'IPF', 'als_NYGC': 'ALS'}
-PF_COLOURS = {'none': '#1f4e9c', 'bh05f': '#c0392b', 'bh05': '#e59866'}
-PF_LABELS = {
-    'none': 'Unfiltered (none)',
-    'bh05f': 'BH <= 0.05, frozen offsets (bh05f)',
-    'bh05': 'BH <= 0.05, rebuilt offsets (bh05)',
-}
+PF_COLOURS = {'none': '#1f4e9c'}
+PF_LABELS = {'none': 'Unfiltered (none)'}
 REP_COLOURS = {
     'mith': CONFIG_COLOURS['mith'],
     'mith_LM': CONFIG_COLOURS['mith_LM'],
@@ -81,7 +77,7 @@ REP_COLOURS = {
 
 CANON_REPS = ('mith', 'mith_LM', 'mith_pw')
 CANON_SUMMS = ('TSR', 'sRGES', 'wsRGES', 'topline_sRGES', 'topline_wsRGES')
-CANON_PFS = ('none', 'bh05f', 'bh05')
+CANON_PFS = ('none',)
 
 
 def canonical_variants():
@@ -89,10 +85,11 @@ def canonical_variants():
     for r in CANON_REPS:
         for s in CANON_SUMMS:
             for p in CANON_PFS:
-                if s == 'TSR' and p == 'bh05f':
-                    continue
                 out.append(f'{r}|{s}|{p}')
     return out
+
+
+N_VARIANTS = len(canonical_variants())
 
 
 def pretty_v(v, winner=None, eligible=True, show_elig_tag=False):
@@ -183,7 +180,7 @@ def fig1_universes_and_retention(pp_df):
     ax.legend(loc='lower right', fontsize=7.8, framealpha=0.95)
     ax.grid(True, axis='x', ls='--', color='0.8')
 
-    # Panel (b): Clean negative-pool size across all 42 variants (Shared & Full)
+    # Panel (b): Clean negative-pool size across all variants (Shared & Full)
     pp_idx = pp_df.copy()
     pp_idx['variant'] = pp_idx['representation'] + '|' + pp_idx['summary'] + '|' + pp_idx['pfilter']
     col_specs = [
@@ -228,12 +225,12 @@ def fig1_universes_and_retention(pp_df):
         bold_fn=lambda i, j, _: capped_mat[i, j],
     )
     ax.axvline(2.5, color='#222222', lw=1.2)
-    ax.set_title('b) Clean negative-pool size across all 42 variants\n(* = 1:50 MC draw capped at available negative pool)', fontsize=9.8)
+    ax.set_title(f'b) Clean negative-pool size across all {N_VARIANTS} variants\n(* = 1:50 MC draw capped at available negative pool)', fontsize=9.8)
     ax.grid(False)
     cb1 = fig.colorbar(im1, ax=ax, fraction=0.035, pad=0.02)
     cb1.set_label('log10(clean negative pool)', fontsize=8)
 
-    # Panel (c): Recovered positives / total positives across all 42 variants
+    # Panel (c): Recovered positives / total positives across all variants
     ax = axes[2]
     im2 = ax.imshow(rec_mat, aspect='auto', cmap='YlGnBu', origin='lower', vmin=0.0, vmax=1.0)
     ax.set_yticks(np.arange(len(c_rev)))
@@ -362,13 +359,11 @@ def plot_leaderboard_3panel(
 
     m_name = 'Overall AUROC (0–1, higher = better)' if metric == 'auroc' else 'Normalised pAUROC at FPR <= 0.10 (0–1, higher = better)'
     ax.set_xlabel(f'{m_name}, equal-weight mean over 3 diseases', fontsize=9.5)
-    ax.set_title(f'a) {fig_title_prefix} ({universe} universe, all 42 MITHrIL variants)', fontsize=10)
+    ax.set_title(f'a) {fig_title_prefix} ({universe} universe, all {N_VARIANTS} MITHrIL variants)', fontsize=10)
     ax.grid(True, ls='--', color='0.82')
 
     legend_handles = [
         Line2D([0], [0], marker='o', color='w', markerfacecolor=PF_COLOURS['none'], markersize=7, label=PF_LABELS['none']),
-        Line2D([0], [0], marker='o', color='w', markerfacecolor=PF_COLOURS['bh05f'], markersize=7, label=PF_LABELS['bh05f']),
-        Line2D([0], [0], marker='o', color='w', markerfacecolor=PF_COLOURS['bh05'], markersize=7, label=PF_LABELS['bh05']),
         Line2D([0], [0], marker='D', color='w', markeredgecolor='#333333', markerfacecolor='none', markersize=5.5, label='Pooled per_positive exact'),
         Line2D([0], [0], marker='^', color='w', markeredgecolor='#7d3c98', markerfacecolor='none', markersize=5.8, label='Pooled raw (drug, disease) exact'),
         Line2D([0], [0], color='0.42', lw=2.3, label='1:50 MC 95% interval (thick) / 1:10 MC 95% (thin)'),
@@ -548,7 +543,7 @@ def fig6_tradeoff_and_1se(ms_df, sel_df):
         ax.set_ylabel('Early-recall per_disease pAUROC (FPR <= 0.10)', fontsize=9)
         let = 'a' if u == 'shared' else 'b'
         ax.set_title(
-            f"{let}) {u} universe: AUROC vs pAUROC\n({int(srow['n_variants_eligible'])}/42 eligible; {int(srow['n_variants_within_one_se'])} within shaded 1-SE band >= {thr:.3f})",
+            f"{let}) {u} universe: AUROC vs pAUROC\n({int(srow['n_variants_eligible'])}/{N_VARIANTS} eligible; {int(srow['n_variants_within_one_se'])} within shaded 1-SE band >= {thr:.3f})",
             fontsize=9.5,
         )
         ax.grid(True, ls='--', color='0.82')
@@ -560,7 +555,9 @@ def fig6_tradeoff_and_1se(ms_df, sel_df):
     thr_s = float(sel_df[sel_df['universe'] == 'shared'].iloc[0]['one_se_threshold'])
     best_s = float(sel_df[sel_df['universe'] == 'shared'].iloc[0]['best_value'])
 
-    ax.axhspan(thr_s, best_s + 0.03, color='#d6eaf8', alpha=0.45, zorder=0, label=f'1-SE band [0.065, 0.330] (17 variants)')
+    n_se_s = int(sel_df[sel_df['universe'] == 'shared'].iloc[0]['n_variants_within_one_se'])
+    ax.axhspan(thr_s, best_s + 0.03, color='#d6eaf8', alpha=0.45, zorder=0,
+               label=f'1-SE band [{thr_s:.3f}, {best_s:.3f}] ({n_se_s} variants)')
     ax.axhline(thr_s, color='#1f4e9c', ls='--', lw=1.2, zorder=1)
     ax.axhline(0.05, color='0.5', ls=':', lw=1.0, zorder=1)
 
@@ -594,10 +591,15 @@ def fig6_tradeoff_and_1se(ms_df, sel_df):
                 zorder=8,
             )
 
+    bonf_s = float(sel_df[sel_df['universe'] == 'shared'].iloc[0]['best_p_bonferroni'])
+    bonf_f = float(sel_df[sel_df['universe'] == 'full'].iloc[0]['best_p_bonferroni'])
+    bonf_verdict = ('No variant statistically beats random positives after adjustment'
+                    if min(bonf_s, bonf_f) > 0.05 else
+                    'At least one variant beats random positives after adjustment')
     ax.text(
         2.0,
         0.365,
-        'Smallest 42-test Bonferroni p = 0.300 (shared), 1.000 (full)\nNo variant statistically beats random positives after adjustment',
+        f'Smallest {N_VARIANTS}-test Bonferroni p = {bonf_s:.3f} (shared), {bonf_f:.3f} (full)\n{bonf_verdict}',
         ha='center',
         va='top',
         fontsize=7.2,
@@ -608,7 +610,7 @@ def fig6_tradeoff_and_1se(ms_df, sel_df):
     ax.set_ylim(-0.02, 0.39)
     ax.set_xlim(-0.45, 4.45)
     ax.set_ylabel('Shared exact per_disease pAUROC (± jackknife SE)', fontsize=9)
-    ax.set_title('c) Complexity tie-break across the 31 eligible shared models\n(markers = complexity c; colour = representation)', fontsize=9.5)
+    ax.set_title(f'c) Complexity tie-break across the {len(elig_s)} eligible shared models\n(markers = complexity c; colour = representation)', fontsize=9.5)
     ax.grid(True, ls='--', color='0.82')
 
     leg_els = [
@@ -624,7 +626,7 @@ def fig6_tradeoff_and_1se(ms_df, sel_df):
     plt.close(fig)
 
 
-# ------------------------------------------------------------------ Fig 7: All 12 Shared Positive Drugs x 42 Variants
+# ------------------------------------------------------------------ Fig 7: Shared Positive Drugs x Variants
 def fig7_positive_ranks_shared(pos_df, ms_df):
     shared_drugs = [
         ('als_NYGC', 'riluzole', 'ALS\nriluzole'),
@@ -685,7 +687,8 @@ def fig7_positive_ranks_shared(pos_df, ms_df):
             tick_lbl.set_fontweight('bold')
             tick_lbl.set_color('#1f4e9c')
     ax.set_title(
-        'a) Exact negative-pool percentile (100 × q) of all 12 shared positives across all 42 MITHrIL variants\n'
+        f'a) Exact negative-pool percentile (100 × q) of all {len(shared_drugs)} shared positives '
+        f'across all {len(v_order)} MITHrIL variants\n'
         '(red border = top 10% hit entering pAUROC [q <= 0.10]; 100† = missing / filtered out from variant)',
         fontsize=9.8,
     )
@@ -716,7 +719,7 @@ def fig7_positive_ranks_shared(pos_df, ms_df):
     plt.close(fig)
 
 
-# ------------------------------------------------------------------ Fig 8: All 22 Full Positives x 42 Variants + Per-Disease MC Check
+# ------------------------------------------------------------------ Fig 8: Full Positives x Variants + Per-Disease MC Check
 def fig8_positive_ranks_full_and_mc(pos_df, ms_df, pdm_df):
     full_drugs = [
         ('als_NYGC', 'riluzole', 'ALS: riluzole'),
@@ -792,9 +795,13 @@ def fig8_positive_ranks_full_and_mc(pos_df, ms_df, pdm_df):
         [pretty_v(v, winner='mith|TSR|none', eligible=bool(ok), show_elig_tag=False) for v, ok in zip(v_order, ex_f['eligible'].astype(bool))],
         fontsize=6.9,
     )
+    tsr_rows = [i for i, v in enumerate(v_order) if v.split('|')[1] == 'TSR']
+    n_tsr_absent = int(np.isnan(pct_mat[tsr_rows, :]).all(axis=0).sum()) if tsr_rows else 0
     ax_hm.set_title(
-        'a) Full-universe negative-pool percentile (100 × q) of all 22 clinical positives across all 42 MITHrIL variants (864 scored cells)\n'
-        '(* = 10 positives structurally absent from TSR [grey N/A]; red border = q <= 10%; 100† = dropped by filter or top-line subset)',
+        f'a) Full-universe negative-pool percentile (100 × q) of all {len(full_drugs)} clinical positives '
+        f'across all {len(v_order)} MITHrIL variants ({pct_mat.size} scored cells)\n'
+        f'(* = {n_tsr_absent} positives structurally absent from TSR [grey N/A]; red border = q <= 10%; '
+        '100† = dropped by filter or top-line subset)',
         fontsize=9.8,
     )
     ax_hm.grid(False)
@@ -816,9 +823,9 @@ def fig8_positive_ranks_full_and_mc(pos_df, ms_df, pdm_df):
             ax_d.scatter(ex_d['auroc'].astype(float), hw50, c=col_u, marker=mk, s=26, edgecolors='#111111', lw=0.6, label=f'{u} 1:50 half-width')
             max_diff = float(np.max(np.abs(ex_d['auroc'].astype(float) - m50_d['auroc'].astype(float))))
         let = 'bcd'[idx_d]
-        ax_d.set_xlabel(f'{DIS_SHORT[dis]} exact AUROC (all 42 variants)', fontsize=8.5)
+        ax_d.set_xlabel(f'{DIS_SHORT[dis]} exact AUROC (all {N_VARIANTS} variants)', fontsize=8.5)
         ax_d.set_ylabel('MC 95%-interval half-width', fontsize=8.5)
-        ax_d.set_title(f'{let}) {DIS_SHORT[dis]}: exact AUROC vs 1:10 & 1:50 MC spread\n(|exact − MC mean| <= 0.002 across all 42 variants)', fontsize=8.8)
+        ax_d.set_title(f'{let}) {DIS_SHORT[dis]}: exact AUROC vs 1:10 & 1:50 MC spread\n(|exact − MC mean| <= 0.002 across all {N_VARIANTS} variants)', fontsize=8.8)
         ax_d.grid(True, ls='--', color='0.82')
         if idx_d == 0:
             ax_d.legend(fontsize=6.8, loc='upper right', framealpha=0.92)
@@ -913,7 +920,7 @@ def fig9_pooled_raw_and_calibration(comp_df, sel_df):
 
 
 # ------------------------------------------------------------------ Fig 10: DEG Completeness (corrected vs binchen_r)
-def fig10_deg_completeness(deg_ms, deg_pd, mith_ms):
+def fig10_deg_completeness(deg_ms, deg_pd, mith_ms, deg_pool):
     fig, axes = plt.subplots(1, 3, figsize=(19.0, 7.0), gridspec_kw={'width_ratios': [1.25, 1.25, 0.95]})
 
     rep_cols = {
@@ -922,9 +929,19 @@ def fig10_deg_completeness(deg_ms, deg_pd, mith_ms):
         'DEG_LM': '#16a085',
     }
     full_order = None
+    def universe_subtitle(u, label):
+        s = deg_pool[deg_pool['universe'] == u]
+        n_tsr = int(s[s['summary'] == 'TSR']['n_drugs_ranked'].max())
+        n_inst = int(s[s['summary'] != 'TSR']['n_drugs_ranked'].max())
+        pos = s.groupby(['representation', 'summary'])['n_positives'].sum()
+        n_hi, n_lo = int(pos.max()), int(pos.min())
+        if n_inst == n_tsr:
+            return f'{label} universe ({n_tsr:,} drugs, {n_hi} pos)'
+        return f'{label} universe ({n_inst:,} inst / {n_tsr:,} TSR; {n_hi} / {n_lo} pos)'
+
     for idx, (u, let, subtitle) in enumerate((
-        ('shared', 'a', 'Shared universe (3,077 drugs, 12 pos)'),
-        ('full', 'b', 'Full universe (12,438 inst / 3,221 TSR; 22 / 12 pos)'),
+        ('shared', 'a', universe_subtitle('shared', 'Shared')),
+        ('full', 'b', universe_subtitle('full', 'Full')),
     )):
         ax = axes[idx]
         b_pd = deg_ms[(deg_ms['universe'] == u) & (deg_ms['aggregation'] == 'per_disease') & (deg_ms['pfilter'] == 'none')]
@@ -1053,7 +1070,8 @@ def main():
     if deg_ms_p.exists():
         deg_ms = pd.read_csv(deg_ms_p, sep='\t')
         deg_pd = pd.read_csv(OUT_DIR / 'step3_deg_per_disease_metrics.tsv', sep='\t')
-        fig10_deg_completeness(deg_ms, deg_pd, ms_df)
+        deg_pool = pd.read_csv(OUT_DIR / 'step3_deg_positives_and_pool.tsv', sep='\t')
+        fig10_deg_completeness(deg_ms, deg_pd, ms_df, deg_pool)
         print('wrote fig10', flush=True)
 
 

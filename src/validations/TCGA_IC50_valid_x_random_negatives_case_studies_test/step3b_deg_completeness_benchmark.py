@@ -7,18 +7,18 @@ aggregations (per_disease, per_positive, pooled_raw), and random-positive null
 as the 42-variant MITHrIL benchmark — without modifying selected_mithril_model.tsv
 or any step3_mithril_* file.
 
-Variants evaluated (28 total)
+Variants evaluated (10 total)
 -----------------------------
+The connectivity-score runs scored here carry no Monte Carlo p-value, so every
+variant is scored on all instances (PFILTERS = ('none',), from step3).
+
 - DEG (corrected offset assignment, srges_diff_mode='corrected'):
-  4 per-instance summaries (sRGES, wsRGES, topline_sRGES, topline_wsRGES)
-  x 3 p-value filters (none, bh05f, bh05) = 12 variants.
+  4 per-instance summaries (sRGES, wsRGES, topline_sRGES, topline_wsRGES) = 4 variants.
 - DEG__binchen_r (Chen 2017 original R offset assignment, srges_diff_mode='binchen_r'):
-  4 per-instance summaries x 3 p-value filters = 12 variants.
-- DEG | TSR (drug-collapsed before CS; no dose/time offsets):
-  2 p-value filters (none, bh05) = 2 variants.
+  4 per-instance summaries = 4 variants.
+- DEG | TSR (drug-collapsed before CS; no dose/time offsets): 1 variant.
 - DEG_LM | TSR (landmark-only TSR; no per-instance DEG_LM runs exist because
-  per-instance LINCS profiles are already landmark-only):
-  2 p-value filters (none, bh05) = 2 variants.
+  per-instance LINCS profiles are already landmark-only): 1 variant.
 
 Outputs (SLUG = TCGA_IC50_valid_x_random_negatives_case_studies_test)
 ---------------------------------------------------------------------
@@ -95,11 +95,10 @@ def deg_tsr_rankings(slug):
         dt = df['pert_id'].astype(str).map(kd.split_pert_id)
         df = df.assign(drug=dt.str[0], tp=dt.str[1])
         df = df[df['tp'] == '6h_24h'].reset_index(drop=True)
-        df = pd.concat([df, pf.flag(df['cs_p_value'])], axis=1)
         df['drug_key'] = kd.key(df['drug'])
         raw[rep] = (df, run_id)
-        for f in ('none', 'bh05'):
-            d = df if f == 'none' else df[df['keep_bh05']]
+        for f in PFILTERS:
+            d = df
             out[(rep, 'TSR', f)] = to_ranking(d['drug_key'].values, d['drug'].values, d['connectivity_score'].values)
     return out, raw
 
@@ -245,8 +244,8 @@ def main():
     pd.DataFrame(run_rows).to_csv(OUT_DIR / 'step3_deg_cs_runs_used.tsv', sep='\t', index=False)
 
     variants = (
-        [('DEG', 'TSR', f) for f in ('none', 'bh05')]
-        + [('DEG_LM', 'TSR', f) for f in ('none', 'bh05')]
+        [('DEG', 'TSR', f) for f in PFILTERS]
+        + [('DEG_LM', 'TSR', f) for f in PFILTERS]
         + [('DEG', s, f) for s in INST_SUMMARIES for f in PFILTERS]
         + [('DEG__binchen_r', s, f) for s in INST_SUMMARIES for f in PFILTERS]
     )

@@ -13,11 +13,8 @@ Design
     'topline_wsRGES' (sRGES / wsRGES on the top cell lines, median cutoff of
     <slug>_top_cell_lines.tsv). Per-instance summaries use conf.srges_diff_mode = 'corrected'
     and the 64-line weights of the case study (case_study.per_drug_scores.collapse).
-  * p-value filters (case_study.cs_pvalue_filter, cs_p_value of the stored CS runs, N_ITER =
-    1000, BH over the rows of each CS run): 'none'; 'bh05f' = instances with BH-adjusted p <= 0.05,
-    dose/time offsets of the unfiltered instances (frozen); 'bh05' = same instances, offsets
-    rebuilt from them. For TSR there are no offsets, so 'bh05f' = 'bh05' and only 'none' and
-    'bh05' are scored.
+  * p-value filters: PFILTERS = ('none',). The connectivity-score runs scored here carry no
+    Monte Carlo p-value, so every variant is scored on all instances.
   * Drug key: lower-case alphanumeric name (case_study.known_drugs.key) mapped through ALIAS; a key
     reached by more than one name takes the mean score.
 - Positives (POSITIVES): asthma = the 18 drugs labelled 'approved' for Asthma (C0004096) in
@@ -72,8 +69,8 @@ Design
     Recall = 1; at the most positive scores AUROC = 0; random scores give mean MC AUROC 0.5;
     exact AUROC equals sklearn roc_auc_score on -score; hypergeometric draws match explicit
     random draws of the negatives (mean AUROC and pAUROC within MC error);
-  * reproduction: the unfiltered, 'bh05' and 'bh05f' MITHrIL rankings recomputed here match the
-    stored <slug>_drug_rankings*.tsv tables and the unfiltered per-instance scores match
+  * reproduction: the unfiltered MITHrIL rankings recomputed here match the stored
+    <slug>_drug_rankings.tsv table and the unfiltered per-instance scores match
     <slug>_srges_per_drug.tsv (max |score difference|).
 
 Inputs
@@ -136,10 +133,10 @@ CASE_STUDIES = ('asthma_GSE152004', 'ipf', 'als_NYGC')
 REPRESENTATIONS = {'mith': (1, 0, 0), 'mith_LM': (1, 1, 0), 'mith_pw': (1, 0, 1)}   # (mith, cs_on_LM, CS_ON_PATHWAYS)
 SUMMARIES = {'TSR': None, 'sRGES': 'sRGES_unweighted', 'wsRGES': 'sRGES_weighted',
              'topline_sRGES': 'sRGES_unweighted_top_median', 'topline_wsRGES': 'sRGES_weighted_top_median'}
-PFILTERS = ('none', 'bh05f', 'bh05')
+PFILTERS = ('none',)
 COMPLEXITY = {'rep': {'mith': 0, 'mith_LM': 0, 'mith_pw': 0},
               'summary': {'TSR': 0, 'sRGES': 0, 'wsRGES': 1, 'topline_sRGES': 1, 'topline_wsRGES': 2},
-              'pfilter': {'none': 0, 'bh05f': 1, 'bh05': 2}}
+              'pfilter': {'none': 0}}
 
 B = 10_000
 SEED = 42
@@ -339,10 +336,9 @@ def tsr_rankings(slug):
         dt = df['pert_id'].astype(str).map(kd.split_pert_id)
         df = df.assign(drug=dt.str[0], tp=dt.str[1])
         df = df[df['tp'] == '6h_24h'].reset_index(drop=True)
-        df = pd.concat([df, pf.flag(df['cs_p_value'])], axis=1)
         df['drug_key'] = kd.key(df['drug'])
         raw[rep] = (df, run_id)
-        for f in ('none', 'bh05'):
+        for f in PFILTERS:
             d = df if f == 'none' else df[df['keep_bh05']]
             out[(rep, f)] = to_ranking(d['drug_key'].values, d['drug'].values, d['connectivity_score'].values)
     return out, raw
@@ -371,9 +367,11 @@ def instance_rankings(cc):
 def reproduction_check(slug, rk):
     """Max |score difference| between the rankings here and the stored case-study tables (raw drug keys)."""
     P = conf.case_study_paths(slug)
-    files = {'none': P.oout_dir / f'{slug}_drug_rankings.tsv',
-             'bh05': P.oout_dir / f'{slug}_drug_rankings_pvalue_filtered.tsv',
-             'bh05f': P.oout_dir / f'{slug}_drug_rankings_pvalue_filtered_frozen_offsets.tsv'}
+    files = {f: P.oout_dir / n for f, n in
+             (('none', f'{slug}_drug_rankings.tsv'),
+              ('bh05', f'{slug}_drug_rankings_pvalue_filtered.tsv'),
+              ('bh05f', f'{slug}_drug_rankings_pvalue_filtered_frozen_offsets.tsv'))
+             if f in PFILTERS}
     names = {'TSR': 'TSR', 'sRGES': 'sRGES', 'wsRGES': 'wsRGES', 'topline_sRGES': 'sRGES_topMed',
              'topline_wsRGES': 'wsRGES_topMed'}
     rows = []
@@ -654,7 +652,7 @@ def main():
         print(f'universe {universe}: done', flush=True)
 
     checks = pd.concat([checks, pd.DataFrame([{
-        'check': 'pooled_raw AUROC = sklearn roc_auc_score(-score) across 84 universe x variant tables',
+        'check': f'pooled_raw AUROC = sklearn roc_auc_score(-score) across {len(pooled_comp_rows)} universe x variant tables',
         'value': max_pooled_sklearn_diff,
         'pass': bool(max_pooled_sklearn_diff <= 1e-12),
     }])], ignore_index=True)
