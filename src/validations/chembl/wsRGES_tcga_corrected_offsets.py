@@ -2,8 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Per-drug scores of BRCA, LIHC and COAD with the 'corrected' dose/time offset
-assignment, unfiltered and after the connectivity-score Monte Carlo p-value
-filter, over the per-instance CS runs of tcga_wsRGES_cs_runs_used.tsv.
+assignment, over the per-instance CS runs of tcga_wsRGES_cs_runs_used.tsv.
 
 Design
 ------
@@ -31,14 +30,6 @@ Design
   OUT_DIR/tcga_wsRGES_corrected_offsets_summary.tsv. The 'DEG' rows of that
   reproduction are the Chen 2017 reproduction table
   OUT_DIR/tcga_wsRGES_per_drug_DEG__binchen_r.tsv.
-- Filter (src/case_study/cs_pvalue_filter.flag): p' = (k + 1) / 1001 with
-  k = cs_p_value x 1000, Benjamini-Hochberg adjustment within one CS run (one
-  cancer x configuration x cell line), instances with p_adj <= 0.05 are kept.
-  The collapses are recomputed from the kept instances with 'corrected':
-  'bh05' rebuilds the offset table from the kept instances, 'bh05f' (frozen
-  offsets) scores the kept instances with the offset table of the unfiltered
-  instances (all lines for the all-line collapses, the validation line for
-  'srges'). A drug without a kept instance leaves the table.
 - Sign convention: more negative = stronger reversal of the disease signature.
 
 Inputs
@@ -53,9 +44,6 @@ Outputs (OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR)
     configuration 'DEG', assignment 'binchen_r', 58 lines.
 - OUT_DIR/tcga_wsRGES_per_drug_corrected.tsv
     columns of tcga_wsRGES_per_drug.tsv.
-- OUT_DIR/tcga_wsRGES_per_drug_corrected_pvalue_filtered.tsv
-- OUT_DIR/tcga_wsRGES_per_drug_corrected_pvalue_filtered_frozen_offsets.tsv
-    same columns.
 - OUT_DIR/tcga_wsRGES_corrected_offsets_summary.tsv
     one row per (cancer, config, collapse): recomputation check of the
     'binchen_r' assignment (max |score difference|, drugs compared), Spearman
@@ -127,8 +115,8 @@ def load_instances(cancer, label, used):
         df, _, run_id = load_cs_run(disease=cancer, landmark_disease=False, selected_cs_run_id=r['cs_run_id'],
                                     verbose=False)
         assert run_id == r['cs_run_id'] and len(df) == r['n_rows']
-        df = df[['LINCS_id', 'connectivity_score', 'cs_p_value']].reset_index(drop=True)
-        df = pd.concat([df, pf.flag(df['cs_p_value'])], axis=1).assign(cell_line=r['cell_line'])
+        df = df[['LINCS_id', 'connectivity_score']].reset_index(drop=True)
+        df = df.assign(cell_line=r['cell_line'])
         parts.append(df)
     return pd.concat(parts, ignore_index=True)
 
@@ -144,7 +132,7 @@ if __name__ == '__main__':
     wt58 = pd.read_csv(OUT_DIR / 'tcga_cell_line_weights_ccle58.tsv', sep='\t')
     used = pd.read_csv(OUT_DIR / 'tcga_wsRGES_cs_runs_used.tsv', sep='\t')
     old = pd.read_csv(OUT_DIR / 'tcga_wsRGES_per_drug.tsv', sep='\t')
-    tabs = {m: [] for m in ('binchen_r', 'binchen_r58', 'corrected', 'bh05', 'bh05f')}
+    tabs = {m: [] for m in ('binchen_r', 'binchen_r58', 'corrected')}
     summ = []
     for cancer, line in CANCERS.items():
         w_tcga = dict(zip(wt.loc[wt.cancer == cancer, 'lincs_cell_id'], wt.loc[wt.cancer == cancer, 'cor']))
@@ -153,16 +141,10 @@ if __name__ == '__main__':
         for label in used.loc[used['cancer'] == cancer, 'config'].unique():
             inst = load_instances(cancer, label, used)
             print(f'{cancer} {label}: {inst["cell_line"].nunique()} lines, {len(inst)} instances', flush=True)
-            keep = inst['keep_bh05']
-            f_all = offsets_of(inst, md)
-            f_line = offsets_of(inst[inst['LINCS_id'].astype(str).isin(
-                md.loc[md['cell_id'] == line, 'id'])], md)
             res = {
                 'binchen_r58': collapse(inst, md, line, w_58, w_chen, 'binchen_r'),
                 'binchen_r': collapse(inst, md, line, w_tcga, w_chen, 'binchen_r'),
-                'corrected': collapse(inst, md, line, w_tcga, w_chen, CORR_MODE),
-                'bh05': collapse(inst[keep], md, line, w_tcga, w_chen, CORR_MODE),
-                'bh05f': collapse(inst[keep], md, line, w_tcga, w_chen, CORR_MODE, f_all, f_line)}
+                'corrected': collapse(inst, md, line, w_tcga, w_chen, CORR_MODE)}
             for m, t in res.items():
                 tabs[m].append(t.assign(cancer=cancer, config=label)[COLS])
             o = old[(old['cancer'] == cancer) & (old['config'] == label)]
@@ -173,17 +155,13 @@ if __name__ == '__main__':
                 a = a.set_index(DRUG)['score']
                 sh = a.index.intersection(b.index)
                 j = b58.to_frame('new').join(oo.rename('old'), how='outer')
-                fl = res['bh05'][res['bh05']['collapse'] == coll]
                 summ.append({'cancer': cancer, 'config': label, 'collapse': coll,
                              'n_drugs_published': len(oo), 'n_drugs_recomputed': len(b58),
                              'max_abs_diff_binchen_r_vs_stored': float((j['new'] - j['old']).abs().max()),
                              'n_drugs_only_one_table': int(j['new'].isna().sum() + j['old'].isna().sum()),
                              'spearman_binchen_r_vs_corrected': spearmanr(a[sh], b[sh]).statistic,
-                             'n_instances_before': len(inst), 'n_instances_kept': int(keep.sum()),
-                             'n_drugs_before': len(a), 'n_drugs_after_filter': len(fl)})
-    for m, fn in [('corrected', 'tcga_wsRGES_per_drug_corrected.tsv'),
-                  ('bh05', 'tcga_wsRGES_per_drug_corrected_pvalue_filtered.tsv'),
-                  ('bh05f', 'tcga_wsRGES_per_drug_corrected_pvalue_filtered_frozen_offsets.tsv')]:
+                             'n_instances': len(inst), 'n_drugs': len(a)})
+    for m, fn in [('corrected', 'tcga_wsRGES_per_drug_corrected.tsv')]:
         pd.concat(tabs[m], ignore_index=True).to_csv(OUT_DIR / fn, sep='\t', index=False)
     deg = pd.concat(tabs['binchen_r58'], ignore_index=True)
     deg[deg['config'] == 'DEG'].to_csv(OUT_DIR / 'tcga_wsRGES_per_drug_DEG__binchen_r.tsv', sep='\t', index=False)

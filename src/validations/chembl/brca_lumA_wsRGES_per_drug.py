@@ -17,10 +17,7 @@ Design
   'wsRGES_chen2017w' (Chen 2017 BRCA line correlations,
   loader.cor_weights_for_disease('BRCA')), 'sRGES_all', 'best_all' over all
   lines, 'best' / 'srges' over the validation line MCF7.
-- Tables: 'corrected' (unfiltered, every configuration); 'bh05' and 'bh05f'
-  (Benjamini-Hochberg p_adj <= 0.05 within a CS run on p' = (k + 1) / 1001,
-  offsets rebuilt from the kept instances / frozen from the unfiltered
-  instances); 'binchen_r' DEG reference: configuration 'DEG', assignment
+- Tables: 'corrected' (every configuration); 'binchen_r' DEG reference: configuration 'DEG', assignment
   'binchen_r', weights of the 58 DepMap lines
   (OUT_DIR/tcga_brca_lumA_cell_line_weights_ccle58.tsv), unfiltered.
 - TSR rows (collapse 'TSR', 'corrected' table only): the pooled 6h_24h
@@ -147,13 +144,8 @@ def weights(fn, cancer):
 
 
 def scores(inst, md, w64, w58, w_chen):
-    keep = inst['keep_bh05']
-    f_all = offsets_of(inst, md)
-    f_line = offsets_of(inst[inst['LINCS_id'].astype(str).isin(md.loc[md['cell_id'] == VLINE, 'id'])], md)
     return {'binchen_r58': collapse(inst, md, VLINE, w58, w_chen, 'binchen_r'),
-            'corrected': collapse(inst, md, VLINE, w64, w_chen, CORR_MODE),
-            'bh05': collapse(inst[keep], md, VLINE, w64, w_chen, CORR_MODE),
-            'bh05f': collapse(inst[keep], md, VLINE, w64, w_chen, CORR_MODE, f_all, f_line)}
+            'corrected': collapse(inst, md, VLINE, w64, w_chen, CORR_MODE)}
 
 
 def max_diff(a, b):
@@ -178,7 +170,7 @@ if __name__ == '__main__':
     b64, b58 = weights('tcga_cell_line_weights.tsv', 'BRCA'), weights('tcga_cell_line_weights_ccle58.tsv', 'BRCA')
     assert len(w64) == 64 and len(w58) == 58 and set(w64) == set(b64) and set(w58) == set(b58)
 
-    tabs = {m: [] for m in ('binchen_r58', 'corrected', 'bh05', 'bh05f')}
+    tabs = {m: [] for m in ('binchen_r58', 'corrected')}
     summ = []
     for label in ['DEG', 'mith', 'mith_LM', 'mith_pw']:
         inst = load_instances(DISEASE_LUMA, label, used)
@@ -207,9 +199,7 @@ if __name__ == '__main__':
             b = bulk[bulk['collapse'] == coll].set_index(DRUG)['score']
             sh = a.index.intersection(b.index)
             summ.append({'config': label, 'collapse': coll, 'n_instances': len(inst),
-                         'n_instances_kept_bh05': int(inst['keep_bh05'].sum()),
                          'n_drugs_corrected': len(a),
-                         'n_drugs_bh05': int((res['bh05']['collapse'] == coll).sum()),
                          'n_drugs_binchen_r58': int((res['binchen_r58']['collapse'] == coll).sum()),
                          'n_drugs_shared_with_bulk': len(sh),
                          'spearman_vs_bulk_corrected': spearmanr(a[sh], b[sh]).statistic,
@@ -218,9 +208,7 @@ if __name__ == '__main__':
                          'known_answer_bulk_corrected_rows_one_table_only': ka_corr[1],
                          'known_answer_bulk_DEG_binchen_r58_max_abs_diff': ka_deg[0],
                          'known_answer_bulk_DEG_binchen_r58_rows_one_table_only': ka_deg[1]})
-    for m, fn in [('corrected', 'brca_lumA_wsRGES_per_drug_corrected.tsv'),
-                  ('bh05', 'brca_lumA_wsRGES_per_drug_corrected_pvalue_filtered.tsv'),
-                  ('bh05f', 'brca_lumA_wsRGES_per_drug_corrected_pvalue_filtered_frozen_offsets.tsv')]:
+    for m, fn in [('corrected', 'brca_lumA_wsRGES_per_drug_corrected.tsv')]:
         pd.concat(tabs[m], ignore_index=True).to_csv(OUT_DIR / fn, sep='\t', index=False)
     deg = pd.concat(tabs['binchen_r58'], ignore_index=True)
     deg[deg['config'] == 'DEG'].to_csv(OUT_DIR / 'brca_lumA_wsRGES_per_drug_DEG__binchen_r.tsv', sep='\t', index=False)
