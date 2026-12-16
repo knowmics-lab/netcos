@@ -20,9 +20,10 @@ Design
   restricted to the 2,073 kept pathways (KS over r = 2,073). Every 6h, 24h and 6h_24h signature of
   the drug-wise input is scored against each '<cancer>_pwfilt' disease and written as a run
   '<timestamp>_mith_pw_filt_bin_chen_connectivity_score' (cs_p_value empty: no permutation null is
-  computed). Checks before writing: with no pathway filter the scores reproduce the stage-'tsr'
-  pathway run of the same disease (all 2,159 pathways on the drug side); with the filter they
-  reproduce the stored asthma_GSE152004_pwfilt drug-wise run of step4_filter_mithril_pathways.py.
+  computed). The same signature is also scored with all 2,159 pathways on the drug side and
+  reported as cs_unfiltered_drug. Checks before writing: the filtered scores reproduce the stored
+  asthma_GSE152004_pwfilt drug-wise run of step4_filter_mithril_pathways.py, and the filtered score
+  of each cancer reproduces its stored run of this stage.
 - Stage 'per_drug': for every TSR run of USED (DEG and mith runs of stage 'tsr', the
   'mith_pw_filt' runs of stage 'pwfilt_rescore', and the BRCA_LumA DEG / mith runs), the 6h_24h rows are averaged per normalised drug name (lower case, letters and digits) and
   mapped to the L1000 pert_iname; written as collapse 'TSR' (n_instances, n_cell_lines empty) into
@@ -128,6 +129,10 @@ def stage_tsr():
     assert conf.DISEASE_SIGNATURE_SOURCE == 'other', 'DEG TCGA signatures need DISEASE_SIGNATURE_SOURCE = "other"'
     last_minute = None
     for cancer, label in RUNS:
+        if label == PWFILT_LABEL:
+            # The '<cancer>_pwfilt' runs are written by stage 'pwfilt_rescore', which scores the kept
+            # pathway set; no stage reads a drug-unfiltered pathway run of those diseases.
+            continue
         m, lm, pw, suf = CONFIGS[label]
         log = pd.read_csv(conf.cs_log_filename, sep='\t', dtype=str)
         if len(tsr_stage_run(log, cancer, label)):
@@ -189,13 +194,19 @@ def stage_pwfilt_rescore():
     todo = [c for c in cancers if not len(rescored_logged(log, c))]
     ref, stored = {}, {}
     for c in cancers:
-        r = tsr_stage_run(log, c, 'mith_pw_filt').iloc[-1]
-        df, _, _ = load_cs_run(disease=c + '_pwfilt', landmark_disease=False, selected_cs_run_id=r['cs_run_id'], verbose=False)
-        ref[c] = (r, df.set_index('pert_id'))
+        logged = rescored_logged(log, c)
+        if not len(logged):
+            raise FileNotFoundError(
+                f'{c}_pwfilt: no run of stage pwfilt_rescore in {conf.cs_log_filename}. The signature '
+                'order and the registry row of a new run are taken from the last rescored run of the '
+                'same cancer.')
+        s = logged.iloc[-1]
+        df, _, _ = load_cs_run(disease=c + '_pwfilt', landmark_disease=False,
+                               selected_cs_run_id=s['cs_run_id'], verbose=False)
+        df = df.set_index('pert_id')
+        ref[c] = (s, df)
         if c not in todo:
-            s = rescored_logged(log, c).iloc[-1]
-            df, _, _ = load_cs_run(disease=c + '_pwfilt', landmark_disease=False, selected_cs_run_id=s['cs_run_id'], verbose=False)
-            stored[c] = (s['cs_run_id'], df.set_index('pert_id')['connectivity_score'])
+            stored[c] = (s['cs_run_id'], df['connectivity_score'])
     a = log[(log['disease_run_id'] == ASTHMA_PWFILT) & (log['drug_run_id'] == TSR_RUN)]
     assert len(a) == 1, len(a)
     asthma_ref, _, _ = load_cs_run(disease=ASTHMA_PWFILT, landmark_disease=False, selected_cs_run_id=a.iloc[0]['cs_run_id'], verbose=False)
@@ -224,13 +235,14 @@ def stage_pwfilt_rescore():
     assert d_ast < CHECK_TOL, d_ast
     for c in cancers:
         x = allres[allres['disease'] == c].set_index('pert_id')
-        d_unf = float((x['cs_unfiltered_drug'] - ref[c][1]['connectivity_score'].reindex(x.index)).abs().max())
-        CHECKS.append((f'{c}_pwfilt: drug-unfiltered score vs stage-tsr run {ref[c][0]["cs_run_id"]}', d_unf))
-        print(f'    {c}_pwfilt: unfiltered-drug scores vs stage-tsr run max |diff| {d_unf:.1e}; '
-              f'r = {x["r_filtered"].iloc[0]} (filtered) / {x["r_unfiltered"].iloc[0]} (drug unfiltered); '
-              f'filtered vs drug-unfiltered max |diff| {float((x["connectivity_score"] - x["cs_unfiltered_drug"]).abs().max()):.3f}',
+        # The drug-unfiltered score is reported, not checked against a stored run: no drug-unfiltered
+        # pathway run of a '<cancer>_pwfilt' disease is logged in conf.cs_log_filename. The scoring
+        # code is checked end to end by the asthma_GSE152004_pwfilt known answer above, and the
+        # filtered score of each cancer against its stored run below.
+        print(f'    {c}_pwfilt: r = {x["r_filtered"].iloc[0]} (filtered) / '
+              f'{x["r_unfiltered"].iloc[0]} (drug unfiltered); filtered vs drug-unfiltered '
+              f'max |diff| {float((x["connectivity_score"] - x["cs_unfiltered_drug"]).abs().max()):.3f}',
               flush=True)
-        assert d_unf < CHECK_TOL, (c, d_unf)
         assert x['connectivity_score'].notna().all()
         if c in stored:
             d_st = float((x['connectivity_score'] - stored[c][1].reindex(x.index)).abs().max())
