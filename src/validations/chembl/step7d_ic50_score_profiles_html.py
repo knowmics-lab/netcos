@@ -21,6 +21,9 @@ Design
   collapse): wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, the single validation-line collapses srges and
   best, best_all, wsRGES_chen2017w, TSR; the published Chen 2017 sRGES and the 58-line `binchen_r` DEG scores.
   On HUH7 panels the validation-line collapses (computed on HEPG2) are not shown.
+- LMDIS_REPS are the configurations scored against the landmark-only disease signature `<cancer>_LM`
+  (step7e_lmdis_per_drug.py), which exist only on the validation line and only for the MITHrIL
+  configurations; they appear on the panels of BRCA, LIHC and COAD with the collapses srges and best.
 - Each model has its own scale; a selector switches the right axis between per-model min-max rescaling to
   [0, 1] (over all drugs of the panel), per-model rank percentile, and raw score. The hover shows the raw score.
 - Statistic, per panel x model x drug class (all, annotated = cytotoxic + non_cytotoxic, cytotoxic,
@@ -34,6 +37,9 @@ Design
   both p values.
 - Legend entries carry n and rho of the selected class; the annotated view also carries the class-adjusted rho,
   the class views the permutation p of delta.
+- Below the plot, a sortable table of the selected panel: one row per model with rho on all drugs, rho on the
+  annotated drugs, class-adjusted rho (p, BH q), rho within each class (n) and delta (permutation p, BH q);
+  clicking a row shows that model alone in the plot.
 
 Inputs
 ------
@@ -97,6 +103,11 @@ CLASS_OVERRIDES = {
     'ellipticine': 'cytotoxic',  # DNA intercalator / topoisomerase II inhibitor, not in the Hub
 }
 SINGLE_LINE = {'srges', 'best'}
+# Configurations scored against the landmark-only disease signature `<cancer>_LM` (step7e): only the
+# validation-line collapses exist, and only for the MITHrIL configurations (the landmark filter of the
+# disease signature leaves a DEG configuration unchanged).
+LMDIS_REPS = ['mith_LMdisease', 'mith_LM_LMdisease', 'mith_pw_LMdisease']
+LMDIS_COLORS = {'mith_LMdisease': '#16a085', 'mith_LM_LMdisease': '#7f8c8d', 'mith_pw_LMdisease': '#d35400'}
 SYMBOLS = {'wsRGES': 'circle', 'sRGES_all': 'square', 'topline_wsRGES': 'diamond', 'topline_sRGES': 'diamond-open',
            'srges': 'star', 'best': 'star-open', 'best_all': 'triangle-up', 'wsRGES_chen2017w': 'circle-open',
            'TSR': 'x', 'sRGES_published': 'hexagon'}
@@ -220,7 +231,7 @@ def trace(name, cfg, coll, s, ic50, order, cls, meta, stats, effects):
     rk[v.index] = (rankdata(v.values) - 1) / max(len(v) - 1, 1)
     js = lambda x: [None if pd.isna(a) else round(float(a), 10) for a in x]
     return {'labels': labels, 'cfg': cfg, 'coll': coll,
-            'color': REP_COLORS.get(cfg, '#7f8c8d'), 'symbol': SYMBOLS.get(coll, 'circle'),
+            'color': LMDIS_COLORS.get(cfg, REP_COLORS.get(cfg, '#7f8c8d')), 'symbol': SYMBOLS.get(coll, 'circle'),
             'on': (cfg, coll) in DEFAULT_ON, 'raw': js(raw), 'minmax': js(mm), 'rank': js(rk)}
 
 
@@ -266,7 +277,7 @@ def main():
             s = series(bcr, 'DEG', coll)
             s.index = s.index.astype(str)
             traces.append(trace(f'DEG binchen_r | {coll}', 'DEG__binchen_r', coll, s, *args))
-        for cfg in REPS_ORDER:
+        for cfg in REPS_ORDER + LMDIS_REPS:
             for coll in ALL_COLLAPSES:
                 if line == 'HUH7' and coll in SINGLE_LINE:
                     continue
@@ -291,6 +302,18 @@ def main():
     eff['bh_q_perm_delta'] = bh(eff['perm_p_delta'])
     eff.to_csv(OUT_DIR / 'step7d_ic50_class_effect.tsv', sep='\t', index=False, float_format='%.6g')
     print(f'Wrote step7d_ic50_class_effect.tsv ({len(eff)} rows, {eff["perm_p_delta"].notna().sum()} tested)', flush=True)
+    wide = res.pivot_table(index=['panel', 'config', 'collapse'], columns='drug_class',
+                           values=['spearman_r', 'n_drugs']).reset_index()
+    wide.columns = ['_'.join(c).strip('_') for c in wide.columns]
+    tab = eff.merge(wide, on=['panel', 'config', 'collapse'], how='left')
+    cols = ['spearman_r_all', 'n_drugs_all', 'spearman_r_annotated', 'n_drugs_annotated', 'rho_class_adjusted',
+            'p_class_adjusted', 'bh_q_class_adjusted', 'spearman_r_cytotoxic', 'n_cytotoxic',
+            'spearman_r_non_cytotoxic', 'n_non_cytotoxic', 'delta_non_minus_cyto', 'perm_p_delta', 'bh_q_perm_delta']
+    for p in panels:
+        sub = tab[tab['panel'] == p['id']]
+        rows = {(r.config, r.collapse): [None if pd.isna(getattr(r, c)) else round(float(getattr(r, c)), 4)
+                                         for c in cols] for r in sub.itertuples()}
+        p['table'] = [rows[(tr['cfg'], tr['coll'])] for tr in p['traces']]
     res.to_csv(OUT_DIR / 'step7d_ic50_by_cytotoxic_class.tsv', sep='\t', index=False, float_format='%.6g')
     print(f'Wrote step7d_ic50_by_cytotoxic_class.tsv ({len(res)} rows)', flush=True)
 
@@ -310,6 +333,13 @@ body{font-family:Helvetica,Arial,sans-serif;margin:16px;background:#fff;color:#2
 .ctl{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
 select,button{font-size:14px;padding:3px 6px}
 #plot{width:100%;height:82vh}
+table{border-collapse:collapse;font-size:12px;margin-top:12px}
+th,td{border:1px solid #ddd;padding:3px 6px;text-align:right;white-space:nowrap}
+th{background:#f2f2f2;cursor:pointer;position:sticky;top:0}
+td:first-child,th:first-child{text-align:left}
+tr:hover td{background:#fffbe6;cursor:pointer}
+.sig{font-weight:bold}
+#tabwrap{max-height:70vh;overflow:auto;max-width:100%}
 .note{font-size:12px;color:#555;max-width:1100px}
 </style></head><body>
 <div class="ctl">
@@ -328,6 +358,11 @@ select,button{font-size:14px;padding:3px 6px}
  <span id="counts" style="font-size:13px;color:#444"></span>
 </div>
 <div id="plot"></div>
+<h3 id="tabtitle" style="font-size:15px;margin:14px 0 2px"></h3>
+<div class="note">ρ = Spearman(score, IC50). ρ|class = class-adjusted (partial) Spearman ρ given the drug class, on the annotated
+drugs. Δ = ρ(non-cytotoxic) − ρ(cytotoxic), permutation p. q = Benjamini–Hochberg over all models and panels. Bold: q &lt; 0.05.
+Cell colour: red = positive ρ, blue = negative ρ. Click a column header to sort, a row to show that model alone in the plot.</div>
+<div id="tabwrap"><table id="tab"></table></div>
 <p class="note">x: drugs with an IC50 on the panel's cell line, ordered by increasing IC50. Left axis: IC50 (nM, log);
 IC50 markers coloured by drug class (red cytotoxic, blue non-cytotoxic, grey not in the Repurposing Hub).
 Right axis: each model's per-drug score, rescaled per model by the selected scale over all drugs of the panel
@@ -370,6 +405,28 @@ cl.onchange=()=>{keepVis();draw(true)};
 document.getElementById('all').onclick=()=>{vis=P[sel.value].traces.map(()=>true);draw(true)};
 document.getElementById('none').onclick=()=>{vis=P[sel.value].traces.map(()=>false);draw(true)};
 document.getElementById('single').onclick=()=>{vis=P[sel.value].traces.map(t=>t.coll==='srges'||t.coll==='best');draw(true)};
+const HEAD=['model','ρ all','n','ρ annotated','n','ρ|class','p','q','ρ cytotoxic','n','ρ non-cytotoxic','n','Δ (non − cyto)','perm p','q'];
+const RHO=new Set([1,3,5,8,10,12]),QCOL={6:7,13:14};
+let sortCol=5,sortDir=-1;
+function cell(v,j){if(v===null||v===undefined) return '<td>–</td>';
+ let s=(j===6||j===7||j===13||j===14)?(v<0.001?v.toExponential(1):v.toFixed(3)):(RHO.has(j)?v.toFixed(2):String(v));
+ let st='';if(RHO.has(j)){const a=Math.min(Math.abs(v),0.8)/0.8;st=` style="background:${v>0?`rgba(192,57,43,${a*0.55})`:`rgba(31,78,156,${a*0.55})`}"`}
+ return `<td${st}>${s}</td>`}
+function table(){
+ const p=P[sel.value];document.getElementById('tabtitle').textContent='Correlations by drug class — '+p.label;
+ const rows=p.traces.map((t,i)=>({i,name:t.labels.all.split(' · ')[0],v:p.table[i]}));
+ rows.sort((a,b)=>{const x=sortCol===0?a.name:a.v[sortCol-1],y=sortCol===0?b.name:b.v[sortCol-1];
+   if(x===null)return 1;if(y===null)return -1;return (x>y?1:x<y?-1:0)*sortDir});
+ let h='<tr>'+HEAD.map((c,j)=>`<th data-j="${j}">${c}${j===sortCol?(sortDir>0?' ▲':' ▼'):''}</th>`).join('')+'</tr>';
+ rows.forEach(r=>{const q1=r.v[6],q2=r.v[13];
+   h+=`<tr data-i="${r.i}"><td>${r.name}</td>`+r.v.map((v,k)=>{const j=k+1;let c=cell(v,j);
+     if((j===5&&q1!==null&&q1<0.05)||(j===12&&q2!==null&&q2<0.05)) c=c.replace('<td','<td class="sig"');return c}).join('')+'</tr>'});
+ const T=document.getElementById('tab');T.innerHTML=h;
+ T.querySelectorAll('th').forEach(th=>th.onclick=()=>{const j=+th.dataset.j;sortDir=(j===sortCol)?-sortDir:-1;sortCol=j;table()});
+ T.querySelectorAll('tr[data-i]').forEach(tr=>tr.onclick=()=>{const i=+tr.dataset.i;vis=P[sel.value].traces.map((_,k)=>k===i);draw(true);
+   document.getElementById('plot').scrollIntoView({behavior:'smooth'})});
+}
+const _draw=draw;draw=function(k){_draw(k);table()};
 draw(false);
 </script></body></html>
 """
