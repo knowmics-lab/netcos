@@ -12,16 +12,32 @@ Three scopes are checked:
 A) `--scope full`           [BinChen RGES -> my sRGES vs BinChen sRGES]
    Input  : data/BinChen2017/data/data/<DISEASE>/all_lincs_score.csv
    Target : data/BinChen2017/data/data/<DISEASE>/lincs_cancer_sRGES.csv
-   Tests *only the sRGES aggregation algorithm*. Per-instance RGES values
-   come from Bin Chen's already-computed CSV, so any disagreement isolates
-   bugs in the aggregation step (build_reference_diff / getsRGES port /
-   per-drug mean).
+   Known-answer test of *only the sRGES aggregation algorithm*. Per-instance
+   RGES values come from Bin Chen's already-computed CSV, so any disagreement
+   isolates the aggregation step (build_reference_diff / getsRGES port /
+   per-drug mean). The whole driver of sRGES_all_cmpds.R is reproduced, so
+   this scope is not configurable: the cell-line `cor` weighting is always on,
+   the `binchen_r` offset mapping is always used, and the dose/time window is
+   applied only to the correction model. It passes when the per-drug sRGES
+   agrees to FULL_SRGES_TOLERANCE.
+   The target is the per-drug file of the authors' data bundle, which their
+   own sRGES_all_cmpds.R regenerates from all_lincs_score.csv. It is not
+   Supplementary Data 6: that table was computed from a different version of
+   the per-instance scores and differs from the bundle file for every drug
+   (mean |difference| 7.6e-4) and in instance count for 40 of 12 024.
 
 B) `--scope per_cell_line`  [BinChen RGES, restricted -> my sRGES vs BinChen sRGES]
    Input  : same all_lincs_score.csv, but filtered to one cell_id.
    Target : data/BinChen2017/data/data/<DISEASE>/rges_ic50_normalized.csv
             (per-drug sRGES + IC50, drugs with IC50 only).
-   Figure 3 single-cell-line variant (LIHC->HEPG2, BRCA->MCF7, COAD->HT29).
+   The target is Supplementary Data 5, written by sRGES_IC50.R, which scores
+   `lincs_score_1.csv` (not all_lincs_score.csv) over every cell line of the
+   `cor` table and then keeps the drugs carrying a ChEMBL IC50; it is not a
+   single-cell-line quantity, and the summarisation it uses, `getsRGES3`, has
+   the cell-line weighting commented out. The recipe behind the file is not
+   established and the file is currently unreproduced. This scope is
+   therefore a correlation check, not a known-answer test, and its two sides
+   are not built from the same instances.
 
 C) `--scope full_netcos`    [NetCoS RGES -> my sRGES vs BinChen sRGES]
    Input  : a NetCoS CS .tsv (or several, concatenated across cell lines)
@@ -40,9 +56,9 @@ Everything that is NOT specific to this comparison driver lives elsewhere:
 
 Usage
 -----
-    # Aggregation-only test, LIHC
+    # Aggregation-only known-answer test, LIHC
     python -m src.validations.binchen2017.test_sRGES_replication \
-        --disease LIHC --scope full --use-cor
+        --disease LIHC --scope full
 
     # End-to-end NetCoS test, LIHC, auto-picking the canonical CS run
     python -m src.validations.binchen2017.test_sRGES_replication \
@@ -92,6 +108,12 @@ from loader import (  # noqa: E402
     load_reference_fig3_sRGES,
     cor_weights_for_disease,
 )
+
+
+# Largest per-drug |sRGES difference| still counted as a reproduction in
+# scope A. Both sides are means of ~10^4 double-precision sums, so the
+# attainable agreement is float round-off, not an approximation tolerance.
+FULL_SRGES_TOLERANCE = 1e-12
 
 
 # ---------------------------------------------------------------------------
@@ -191,44 +213,93 @@ def _maybe_save(merged, metrics, *, out_dir, disease, tag, title):
 # Main per-disease drivers
 # ---------------------------------------------------------------------------
 
-def run_full_sRGES(disease, *, use_cor=False,
-                   srges_diff_mode="binchen_r",
-                   out_dir=None):
-    """Scope A: BinChen RGES -> my sRGES vs BinChen sRGES (aggregation only)."""
+def run_full_sRGES(disease, *, out_dir=None):
+    """Scope A: BinChen RGES -> my sRGES vs BinChen sRGES (aggregation only).
+
+    Reproduces the driver of sRGES_all_cmpds.R, which is what wrote the target
+    file, so the configuration is fixed and not taken from the CLI:
+
+      - cell-line `cor` weighting on, with the per-cancer `cor` table; the
+        merge on cell_id drops instances from cell lines absent from it;
+      - `binchen_r` offset mapping;
+      - the dose/time window applied to the correction model only
+        (`restrict_to_valid_dose_time=False`).
+    """
     inp = load_binchen_all_lincs_score(disease)
     ref = load_reference_full_sRGES(disease)
 
-    weights = cor_weights_for_disease(disease) if use_cor else None
+    weights = cor_weights_for_disease(disease)
+    if weights is None:
+        raise FileNotFoundError(
+            f"No per-cell-line cor table for {disease}; the bundle's "
+            f"lincs_cancer_sRGES.csv is cor-weighted and cannot be "
+            f"reproduced without it."
+        )
     my = compute_sRGES(
         inp, score_col="RGES",
         cell_lines=None,                # full -> all cell lines
         cell_line_weights=weights,
-        apply_cor_weight=use_cor,
+        apply_cor_weight=True,
         filter_is_gold=False,
-        srges_diff_mode=srges_diff_mode,
+        srges_diff_mode="binchen_r",
+        restrict_to_valid_dose_time=False,
     )
 
     merged, metrics = compare(my, ref, key_col="pert_iname")
-
-    tag = f"full__corweighted{int(use_cor)}__diff_{srges_diff_mode}"
-    _print_metrics(
-        f"{disease} | full sRGES | use_cor={use_cor} | mode={srges_diff_mode}",
-        metrics,
+    metrics["max_abs_diff"] = float(
+        (merged["sRGES_mine"] - merged["sRGES_ref"]).abs().max()
     )
+    metrics["n_instances_mine"] = int(my["n"].sum())
+    metrics["n_instances_ref"] = int(ref["n"].sum())
+    metrics["n_drugs_n_mismatch"] = int((merged["n_mine"] != merged["n_ref"]).sum())
+    metrics["n_drugs_ref"] = int(len(ref))
+    metrics["reproduced"] = bool(
+        metrics["max_abs_diff"] <= FULL_SRGES_TOLERANCE
+        and metrics["n_drugs_n_mismatch"] == 0
+        and metrics["n_joined"] == metrics["n_drugs_ref"]
+    )
+
+    tag = "full__corweighted1__diff_binchen_r"
+    _print_metrics(f"{disease} | full sRGES | BinChen driver reproduction", metrics)
+    print(f"  max |sRGES mine - ref|   : {metrics['max_abs_diff']:.3e}")
+    print(f"  instances aggregated     : {metrics['n_instances_mine']} "
+          f"(reference: {metrics['n_instances_ref']})")
+    print(f"  drugs whose instance count differs : "
+          f"{metrics['n_drugs_n_mismatch']} of {metrics['n_drugs_ref']}")
+    print(f"  REPRODUCED (<= {FULL_SRGES_TOLERANCE:.0e}) : "
+          f"{metrics['reproduced']}")
     _maybe_save(merged, metrics, out_dir=out_dir, disease=disease, tag=tag,
-                title=f"{disease} full sRGES  (use_cor={use_cor})")
+                title=f"{disease} full sRGES vs BinChen (cor-weighted)")
+
+    # A known-answer test fails loudly: a silent regression here would
+    # invalidate every claim that rests on the binchen_r arm being faithful.
+    if not metrics["reproduced"]:
+        raise AssertionError(
+            f"{disease}: scope A no longer reproduces "
+            f"lincs_cancer_sRGES.csv. max |difference| "
+            f"{metrics['max_abs_diff']:.3e} (tolerance "
+            f"{FULL_SRGES_TOLERANCE:.0e}), {metrics['n_joined']} of "
+            f"{metrics['n_drugs_ref']} drugs joined, "
+            f"{metrics['n_drugs_n_mismatch']} with a different instance count."
+        )
     return merged, metrics
 
 
 def run_full_sRGES_netcos(disease, cs_files=None, *,
                           landmark_disease_pref=False,
-                          use_cor=False,
                           srges_diff_mode="binchen_r",
                           out_dir=None):
     """Scope C: NetCoS RGES -> my sRGES vs BinChen sRGES (end-to-end test).
 
-    Discrepancies here include both per-signature RGES drift and the sRGES
-    aggregation drift (NaN handling etc.).
+    The target is the same bundle file scope A reproduces, so the aggregation
+    is run under the same driver as scope A — `cor` weighting on, dose/time
+    window applied to the correction model only. Leaving either of those to
+    the CLI would let the scope report a disagreement caused by the driver
+    rather than by the connectivity score: on BinChen's own per-instance
+    scores, dropping the `cor` weighting alone moves the per-drug sRGES by up
+    to 0.62. What remains is NetCoS RGES against BinChen RGES, which is what
+    this scope is for. `srges_diff_mode` stays free, since the offset mapping
+    is the arm under test.
     """
     if cs_files is None:
         cs_filename = pick_canonical_cs_run(disease, landmark_disease_pref)
@@ -250,27 +321,34 @@ def run_full_sRGES_netcos(disease, cs_files=None, *,
 
     ref = load_reference_full_sRGES(disease)
 
-    weights = cor_weights_for_disease(disease) if use_cor else None
+    weights = cor_weights_for_disease(disease)
+    if weights is None:
+        raise FileNotFoundError(
+            f"No per-cell-line cor table for {disease}; the target "
+            f"lincs_cancer_sRGES.csv is cor-weighted and an unweighted "
+            f"aggregation is not comparable with it."
+        )
     my = compute_sRGES(
         inp, score_col="connectivity_score",
         cell_lines=None,
         cell_line_weights=weights,
-        apply_cor_weight=use_cor,
+        apply_cor_weight=True,
         filter_is_gold=False,
         srges_diff_mode=srges_diff_mode,
+        restrict_to_valid_dose_time=False,
     )
 
     merged, metrics = compare(my, ref, key_col="pert_iname")
 
-    tag = f"netcos_full__corweighted{int(use_cor)}__diff_{srges_diff_mode}"
+    tag = f"netcos_full__corweighted1__diff_{srges_diff_mode}"
     _print_metrics(
-        f"{disease} | NetCoS-input full sRGES | use_cor={use_cor} | "
+        f"{disease} | NetCoS-input full sRGES | BinChen driver | "
         f"mode={srges_diff_mode}",
         metrics,
     )
     _maybe_save(
         merged, metrics, out_dir=out_dir, disease=disease, tag=tag,
-        title=f"{disease} NetCoS->sRGES vs BinChen sRGES  (use_cor={use_cor})",
+        title=f"{disease} NetCoS->sRGES vs BinChen sRGES (cor-weighted)",
     )
     return merged, metrics
 
@@ -342,10 +420,16 @@ def main(argv=None):
                         default=conf.srges_use_cor,
                         help="Enable per-cell-line cor*RGES weighting "
                              "(Bin Chen sRGES_all_cmpds.R). "
-                             "Default from conf.srges_use_cor.")
+                             "Default from conf.srges_use_cor. Used only by "
+                             "--scope per_cell_line; scopes full and "
+                             "full_netcos are always cor-weighted, as their "
+                             "target is. The sRGES_IC50.R path that writes "
+                             "the per_cell_line target is unweighted.")
     parser.add_argument("--srges-diff-mode",
                         choices=["binchen_r", "corrected"],
-                        default="binchen_r")
+                        default="binchen_r",
+                        help="Ignored by --scope full, which is a fixed "
+                             "known-answer test and always uses binchen_r.")
     parser.add_argument("--out-dir", default=None,
                         help="If set, write joined.tsv / summary.tsv / scatter.png "
                              "there. Defaults to conf.BINCHEN_VALIDATION_OUT_DIR.")
@@ -359,17 +443,13 @@ def main(argv=None):
     if args.all:
         for disease in conf.DEFAULT_CELL_LINE.keys():
             for fn, label in [
-                (lambda d: run_full_sRGES(
-                    d, use_cor=args.use_cor,
-                    srges_diff_mode=args.srges_diff_mode, out_dir=out_dir),
-                 "full"),
+                (lambda d: run_full_sRGES(d, out_dir=out_dir), "full"),
                 (lambda d: run_fig3_sRGES(
                     d, use_cor=args.use_cor,
                     srges_diff_mode=args.srges_diff_mode, out_dir=out_dir),
                  "fig3"),
                 (lambda d: run_full_sRGES_netcos(
                     d, landmark_disease_pref=args.landmark_disease_pref,
-                    use_cor=args.use_cor,
                     srges_diff_mode=args.srges_diff_mode, out_dir=out_dir),
                  "full_netcos"),
             ]:
@@ -380,13 +460,11 @@ def main(argv=None):
         return
 
     if args.scope == "full":
-        run_full_sRGES(args.disease, use_cor=args.use_cor,
-                       srges_diff_mode=args.srges_diff_mode, out_dir=out_dir)
+        run_full_sRGES(args.disease, out_dir=out_dir)
     elif args.scope == "full_netcos":
         run_full_sRGES_netcos(args.disease,
                               cs_files=args.netcos_cs_file,
                               landmark_disease_pref=args.landmark_disease_pref,
-                              use_cor=args.use_cor,
                               srges_diff_mode=args.srges_diff_mode,
                               out_dir=out_dir)
     else:

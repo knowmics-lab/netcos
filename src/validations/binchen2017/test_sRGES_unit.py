@@ -140,6 +140,54 @@ def test_per_cell_line_restriction():
     print("[test_per_cell_line] PASS")
 
 
+def test_restrict_to_valid_dose_time():
+    """The dose/time window selects the correction model, and optionally the
+    aggregation set. sRGES_all_cmpds.R restricts only the former."""
+    from sRGES import compute_sRGES, build_reference_diff
+    df = build_synthetic()
+    # Two instances outside the window, on a drug that also has in-window
+    # ones: getsRGES bins 48 h as "long" and 0 uM as "low", so both land in
+    # the (low, long) cell and take the "high 6" offset under binchen_r.
+    extra = pd.DataFrame([
+        {"id": 100, "pert_iname": "DrugA", "cell_id": "HEPG2",
+         "pert_dose": 10.0, "pert_time": 48, "RGES": -0.70, "is_gold": "1"},
+        {"id": 101, "pert_iname": "DrugA", "cell_id": "HEPG2",
+         "pert_dose": 0.0, "pert_time": 24, "RGES": -0.05, "is_gold": "1"},
+    ])
+    df_ext = pd.concat([df, extra], ignore_index=True)
+
+    diff_base = build_reference_diff(df, score_col="RGES")
+    diff_ext = build_reference_diff(df_ext, score_col="RGES")
+    for k in diff_base.index:
+        assert abs(diff_base[k] - diff_ext[k]) < 1e-12, \
+            f"out-of-window instances must not enter the correction model ({k})"
+
+    kw = dict(score_col="RGES", apply_cor_weight=False, filter_is_gold=False,
+              srges_diff_mode="binchen_r")
+    restricted = compute_sRGES(df_ext, restrict_to_valid_dose_time=True, **kw)
+    full = compute_sRGES(df_ext, restrict_to_valid_dose_time=False, **kw)
+    baseline = compute_sRGES(df, restrict_to_valid_dose_time=True, **kw)
+
+    def row(out, drug):
+        return out.loc[out["pert_iname"] == drug].iloc[0]
+
+    assert row(restricted, "DrugA")["n"] == row(baseline, "DrugA")["n"] == 8, \
+        "restrict_to_valid_dose_time=True must drop the out-of-window instances"
+    assert abs(row(restricted, "DrugA")["sRGES"]
+               - row(baseline, "DrugA")["sRGES"]) < 1e-12
+    assert row(full, "DrugA")["n"] == 10, \
+        "restrict_to_valid_dose_time=False must keep every instance"
+
+    d = dict(diff_ext)
+    # id 100: 10 uM -> "high", 48 h -> "long" = the reference cell, no offset.
+    # id 101:  0 uM -> "low",  24 h -> "long" -> diff["high 6"] under binchen_r.
+    adjusted_extra = [-0.70, -0.05 + d["high 6"]]
+    expected = (8 * row(baseline, "DrugA")["mean"] + sum(adjusted_extra)) / 10
+    assert abs(row(full, "DrugA")["sRGES"] - expected) < 1e-12, \
+        f"mine={row(full, 'DrugA')['sRGES']} expected={expected}"
+    print("[test_restrict_to_valid_dose_time] PASS")
+
+
 def test_cor_weighting_smoke():
     from sRGES import compute_sRGES
     df = build_synthetic()
@@ -161,5 +209,6 @@ if __name__ == "__main__":
     test_diff_matches_hand_computed()
     test_full_pipeline_no_corweight()
     test_per_cell_line_restriction()
+    test_restrict_to_valid_dose_time()
     test_cor_weighting_smoke()
     print("\nALL SYNTHETIC UNIT TESTS PASSED")

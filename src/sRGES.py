@@ -16,7 +16,7 @@ For each drug, the per-instance RGES values measured across LINCS L1000
 signatures (different cell lines, doses, treatment times) are aggregated into a
 single per-drug score, sRGES. The aggregation:
 
-  1. Restricts to per-instance signatures with pert_dose > 0 and
+  1. Selects the per-instance signatures with pert_dose > 0 and
      pert_time in {6, 24} hours (and optionally is_gold == 1).
   2. Builds a dose/time correction model: for each (cell_line, drug) it forms
      all (instance_i, instance_j) pairs where instance_i is a "reference"
@@ -30,11 +30,35 @@ single per-drug score, sRGES. The aggregation:
   5. Per-drug aggregation: sRGES = mean of adjusted RGES across all of that
      drug's surviving instances.
 
+The dose/time window of step 1 defines the *correction model*. Whether it also
+defines the *aggregation set* of step 5 is controlled by
+`restrict_to_valid_dose_time`: in sRGES_all_cmpds.R the window is used only to
+build the model, and every instance of the input table that has a cell-line
+`cor` value enters the per-drug mean, including pert_dose <= 0 and
+pert_time outside {6, 24}.
+
 Notes on faithful reproduction
 ------------------------------
-We reproduce the *exact* indexing pattern used by Bin Chen's R `getsRGES` so
-that the Python output matches the published reference outputs (e.g.
-data/BinChen2017/data/data/<disease>/lincs_cancer_sRGES.csv).
+We reproduce the *exact* indexing pattern used by Bin Chen's R `getsRGES`, so
+that the Python output matches the per-drug sRGES file distributed in the
+authors' data bundle, data/BinChen2017/data/data/<disease>/
+lincs_cancer_sRGES.csv, which their own sRGES_all_cmpds.R regenerates from
+all_lincs_score.csv in the same folder.
+
+Supplementary Data 6, the per-drug table published with the paper, is a
+different run: it differs from the bundle file for all 12 024 LIHC drugs
+(mean |difference| 7.6e-4, maximum 0.156) and in instance count for 40 of
+them. Chen's own R does not reproduce it from the bundle's per-instance
+scores either, so the gap is in the inputs, not in the code.
+
+Reproducing the bundle values requires the full driver configuration of
+sRGES_all_cmpds.R, not just the `binchen_r` offset mapping:
+`cell_line_weights` from the per-cancer `cor` table with
+`apply_cor_weight=True` (instances in cell lines absent from that table are
+dropped), and `restrict_to_valid_dose_time=False`.
+
+`getsRGES3` in their core_functions.R, used for the sRGES-vs-IC50 analysis,
+carries the same integer indexing with the cell-line weighting commented out.
 
 In the R source, `diff` is a named numeric vector produced by
 
@@ -241,6 +265,7 @@ def compute_sRGES(
     ref_dose: float = 10.0,
     ref_time: float = 24.0,
     valid_times: Iterable = (6, 24),
+    restrict_to_valid_dose_time: bool = True,
     low_dose_threshold: float = 10.0,
     short_time_threshold: float = 24.0,
     cell_lines: Union[None, str, Iterable[str]] = None,
@@ -262,6 +287,15 @@ def compute_sRGES(
             - `dose_col`  : pert_dose (numeric, µM)
             - `time_col`  : pert_time (numeric, hours)
         Optionally also `is_gold_col` (0/1).
+
+    restrict_to_valid_dose_time : bool
+        If True (default), only instances with `dose_col` > 0 and `time_col`
+        in `valid_times` enter the per-drug mean. If False, every instance of
+        the input table enters it, and the dose/time window is used only to
+        build the correction model — the behaviour of sRGES_all_cmpds.R.
+        Instances outside the window still receive an offset: `getsRGES` bins
+        any time < 24 h as "short" and any dose < 10 µM as "low", so a 48 h
+        instance is treated as "long" and a 0 µM instance as "low".
 
     cell_lines : None | str | iterable[str]
         - None: keep all cell lines (the "full sRGES" / SD6 variant).
@@ -364,9 +398,10 @@ def compute_sRGES(
     diff_lookup = diff.to_dict()
 
     # ---- Step 2: per-instance adjustment
-    # Only signatures with pert_dose > 0 and pert_time in valid_times survive,
-    # matching the `pred` filter chain in sRGES_all_cmpds.R.
-    pred = df[(df[dose_col] > 0) & (df[time_col].isin(valid_times))].copy()
+    if restrict_to_valid_dose_time:
+        pred = df[(df[dose_col] > 0) & (df[time_col].isin(valid_times))].copy()
+    else:
+        pred = df.copy()
 
     if cell_line_weights is None:
         pred["__cor__"] = 1.0
