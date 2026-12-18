@@ -273,7 +273,12 @@ def main():
         meta = {'panel': pid, 'cancer': cancer, 'cell_line': line, 'ic50_source': src, 'panel_role': role}
         args = (ic50, order, cls, meta, stats, effects)
         traces = [trace('Chen 2017 published | sRGES', 'BinChen2017_published', 'sRGES_published', ref, *args)]
-        for coll in (('wsRGES',) if line == 'HUH7' else ('wsRGES', 'srges')):
+        bcr_colls = (
+            ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+            if line == 'HUH7'
+            else ('wsRGES', 'srges', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+        )
+        for coll in bcr_colls:
             s = series(bcr, 'DEG', coll)
             s.index = s.index.astype(str)
             traces.append(trace(f'DEG binchen_r | {coll}', 'DEG__binchen_r', coll, s, *args))

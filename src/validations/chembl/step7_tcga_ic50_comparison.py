@@ -5,11 +5,12 @@ differences against two reference scores.
 
 Design
 ------
-- Scores: every representation (DEG, mith, mith_LM, mith_pw, mith_pw_filt, mith_sig) x per-drug collapse
+- Scores: every representation (DEG, DEG_LM, mith, mith_LM, mith_pw, mith_pw_filt, mith_sig) x per-drug collapse
   (wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, srges, best, best_all, wsRGES_chen2017w, TSR when a
   drug-wise CS run exists) of `tcga_wsRGES_per_drug_corrected.tsv` / `brca_lumA_wsRGES_per_drug_corrected.tsv`;
   the published Chen 2017 sRGES (`lincs_cancer_sRGES.csv`, column `sRGES`, BRCA file for both BRCA panels);
-  the 58-line `binchen_r` DEG scores (`*_per_drug_DEG__binchen_r.tsv`).
+  the 58-line `binchen_r` DEG scores (`*_per_drug_DEG__binchen_r.tsv`: wsRGES, srges, sRGES_all,
+  wsRGES_chen2017w, topline_wsRGES, topline_sRGES).
 - IC50: SD8.xlsx rows with standard_type IC50 on the line (median per pert_iname, nM), or the per-compound
   medians of `LIHC_HUH7_vs_HEPG2_IC50_coverage.tsv` (SD8 and ChEMBL 37, HUH7 / HEPG2).
 - Panels (cancer signature -> validation line, IC50 source); role 'primary' = the validation line of
@@ -80,7 +81,7 @@ SEED = 7
 MIN_N = 3
 FIG_MIN_N = 10
 
-REPS_ORDER = ['DEG', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig']
+REPS_ORDER = ['DEG', 'DEG_LM', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig']
 ALL_COLLAPSES = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'best', 'best_all',
                  'wsRGES_chen2017w', 'TSR']
 PICK_SHARED = ('mith_LM', 'sRGES_all')
@@ -104,6 +105,7 @@ REP_COLORS = {
     'BinChen2017_published': '#c0392b',
     'DEG__binchen_r': '#922b21',
     'DEG': '#34495e',
+    'DEG_LM': '#5d6d7e',
     'mith': '#1f4e9c',
     'mith_LM': '#2e86c1',
     'mith_pw': '#27ae60',
@@ -217,7 +219,12 @@ def eval_panel(panel, ic50, scores_df, bc, bcr_df):
     rows.append(eval_row({**meta, 'config': 'BinChen2017_published', 'collapse': 'sRGES_published',
                           'model': 'BinChen2017_published | sRGES', **flags(None, None)}, bc, ic50, bc, deg))
 
-    for coll in (('wsRGES',) if line == 'HUH7' else ('wsRGES', 'srges')):
+    bcr_colls = (
+        ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+        if line == 'HUH7'
+        else ('wsRGES', 'srges', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+    )
+    for coll in bcr_colls:
         s = series(bcr_df, 'DEG', coll) if 'config' in bcr_df else None
         if s is None or len(s) == 0:
             continue
@@ -283,8 +290,8 @@ def plot_fig1_leaderboard(res):
         ax.grid(True, axis='x', ls='--', color='0.82')
     axes[-1].axis('off')
     handles = [Line2D([0], [0], color=REP_COLORS[k], lw=6, label=l) for k, l in [
-        ('BinChen2017_published', 'Chen 2017 published sRGES'), ('DEG', 'DEG'), ('mith', 'mith'),
-        ('mith_LM', 'mith_LM'), ('mith_pw', 'mith_pw'), ('mith_pw_filt', 'mith_pw_filt'),
+        ('BinChen2017_published', 'Chen 2017 published sRGES'), ('DEG', 'DEG'), ('DEG_LM', 'DEG_LM'),
+        ('mith', 'mith'), ('mith_LM', 'mith_LM'), ('mith_pw', 'mith_pw'), ('mith_pw_filt', 'mith_pw_filt'),
         ('mith_sig', 'mith_sig')]]
     handles.append(Line2D([0], [0], color=REP_COLORS['BinChen2017_published'], ls='--', lw=1.4,
                           label='ρ of the Chen 2017 published sRGES'))
@@ -445,6 +452,8 @@ def tsr_agreement(panel_data):
             for coll in AGREE_COLLAPSES:
                 other = series(sc, cfg, coll)
                 both = tsr.index.intersection(other.index)
+                if len(both) < MIN_N:
+                    continue
                 if (cancer, cfg, coll) not in done:
                     done.add((cancer, cfg, coll))
                     rows.append({'scope': 'all_drugs', 'cancer': cancer, 'panel': '', 'config': cfg, 'collapse': coll,

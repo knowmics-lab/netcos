@@ -39,7 +39,9 @@ Inputs (paths from conf.py)
   brca_lumA_wsRGES_per_drug_DEG__binchen_r.tsv
 - conf.OOUT_DIR / 'validations' / <slug>: step3 per-disease metrics and
   positives/pool tables (mith_sig rows from task1_mith_sig_step3_per_disease_metrics.tsv
-  and task1_mith_sig_step3_positives_and_pool.tsv)
+  and task1_mith_sig_step3_positives_and_pool.tsv; mith_pw_filt and best_all rows from
+  task01_backfill_step3_per_disease_metrics.tsv and
+  task01_backfill_step3_positives_and_pool.tsv)
 - conf.case_study_paths(<slug>).oout_dir: <slug>_srges_per_drug.tsv
 - conf.BC_DISEASE_DATA / <cancer> / lincs_cancer_sRGES.csv
 - conf.LOGS_DIR / 'cs_runs.tsv', conf.OOUT_DIR / 'cs_runs_inventory.tsv'
@@ -304,12 +306,11 @@ def _is_bin_chen(row):
     return rid.endswith('_bin_chen_connectivity_score')
 
 
-def _mith_sig_rows(path):
-    """mith_sig rows of a step3 companion table (the other representations come from the step3 tables)."""
+def _optional_table(path):
+    """Read a companion step3 TSV if present on disk, else an empty frame."""
     if not path.exists():
         return pd.DataFrame()
-    t = pd.read_csv(path, sep='\t')
-    return t[t['representation'] == 'mith_sig']
+    return pd.read_csv(path, sep='\t')
 
 
 def load_sources():
@@ -354,19 +355,34 @@ def load_sources():
         published['BRCA_LumA'] = published['BRCA']
 
     # Case-study approved-drug benchmark tables.
+    s3_mith_sig = _optional_table(S3_DIR / 'task1_mith_sig_step3_per_disease_metrics.tsv')
+    if len(s3_mith_sig):
+        s3_mith_sig = s3_mith_sig[s3_mith_sig['representation'] == 'mith_sig']
     s3_metrics = pd.concat([
         pd.read_csv(S3_DIR / 'step3_per_disease_metrics.tsv', sep='\t'),
         pd.read_csv(S3_DIR / 'step3_deg_per_disease_metrics.tsv', sep='\t'),
-        _mith_sig_rows(S3_DIR / 'task1_mith_sig_step3_per_disease_metrics.tsv'),
+        s3_mith_sig,
+        _optional_table(S3_DIR / 'task01_backfill_step3_per_disease_metrics.tsv'),
     ], ignore_index=True)
     s3_metrics = s3_metrics[(s3_metrics['scheme'] == 'exact') &
                             (s3_metrics['pfilter'] == 'none')].copy()
+    assert not s3_metrics.duplicated(
+        subset=['universe', 'representation', 'summary', 'pfilter', 'scheme', 'disease']
+    ).any(), 'duplicate rows across step3 per-disease metric tables'
+
+    s3_mith_sig_pool = _optional_table(S3_DIR / 'task1_mith_sig_step3_positives_and_pool.tsv')
+    if len(s3_mith_sig_pool):
+        s3_mith_sig_pool = s3_mith_sig_pool[s3_mith_sig_pool['representation'] == 'mith_sig']
     s3_pool = pd.concat([
         pd.read_csv(S3_DIR / 'step3_positives_and_pool.tsv', sep='\t'),
         pd.read_csv(S3_DIR / 'step3_deg_positives_and_pool.tsv', sep='\t'),
-        _mith_sig_rows(S3_DIR / 'task1_mith_sig_step3_positives_and_pool.tsv'),
+        s3_mith_sig_pool,
+        _optional_table(S3_DIR / 'task01_backfill_step3_positives_and_pool.tsv'),
     ], ignore_index=True)
     s3_pool = s3_pool[s3_pool['pfilter'] == 'none'].copy()
+    assert not s3_pool.duplicated(
+        subset=['universe', 'representation', 'summary', 'pfilter', 'disease']
+    ).any(), 'duplicate rows across step3 positives_and_pool tables'
 
     # Case-study per-drug rankings, with the collapse names mapped to the grid.
     cs_counts, cs_files = {}, {}
@@ -861,7 +877,9 @@ def _case_study_cell(dis_id, rep, summ, src, raw_idx, tsr_n_drugs, syns):
         files.append(f'logs/cs_runs.tsv ({_raw_summary(raw)})')
 
     if len(ev):
-        step3_file = ('step3_deg_per_disease_metrics.tsv' if rep.startswith('DEG')
+        step3_file = ('task01_backfill_step3_per_disease_metrics.tsv'
+                      if (rep == 'mith_pw_filt' or summ == 'best_all')
+                      else 'step3_deg_per_disease_metrics.tsv' if rep.startswith('DEG')
                       else 'task1_mith_sig_step3_per_disease_metrics.tsv' if rep == 'mith_sig'
                       else 'step3_per_disease_metrics.tsv')
         files.append(f'other_outputs/validations/{SLUG}/{step3_file}')
