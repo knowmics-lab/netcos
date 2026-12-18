@@ -18,9 +18,9 @@ Design
   the view to all drugs, annotated drugs (cytotoxic + non-cytotoxic), cytotoxic or non-cytotoxic drugs.
 - Left y axis: IC50 (nM, log scale), markers coloured by drug class.
 - Right y axis: every per-drug score available for the panel, one trace per model (representation x
-  collapse): wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, the single validation-line collapses srges and
-  best, best_all, wsRGES_chen2017w, TSR; the published Chen 2017 sRGES and the 58-line `binchen_r` DEG scores.
-  On HUH7 panels the validation-line collapses (computed on HEPG2) are not shown.
+  collapse): wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, the single validation-line collapses srges,
+  srges_71off and best, best_all, wsRGES_chen2017w, TSR; the published Chen 2017 sRGES and the 58-line
+  `binchen_r` DEG scores. On HUH7 panels the validation-line collapses (computed on HEPG2) are not shown.
 - LMDIS_REPS are the configurations scored against the landmark-only disease signature `<cancer>_LM`
   (step7e_lmdis_per_drug.py), which exist only on the validation line and only for the MITHrIL
   configurations; they appear on the panels of BRCA, LIHC and COAD with the collapses srges and best.
@@ -102,15 +102,15 @@ CLASS_OVERRIDES = {
     'tegafur': 'cytotoxic',      # fluorouracil prodrug, not in the Hub
     'ellipticine': 'cytotoxic',  # DNA intercalator / topoisomerase II inhibitor, not in the Hub
 }
-SINGLE_LINE = {'srges', 'best'}
+SINGLE_LINE = {'srges', 'srges_71off', 'best'}
 # Configurations scored against the landmark-only disease signature `<cancer>_LM` (step7e): only the
 # validation-line collapses exist, and only for the MITHrIL configurations (the landmark filter of the
 # disease signature leaves a DEG configuration unchanged).
 LMDIS_REPS = ['mith_LMdisease', 'mith_LM_LMdisease', 'mith_pw_LMdisease']
 LMDIS_COLORS = {'mith_LMdisease': '#16a085', 'mith_LM_LMdisease': '#7f8c8d', 'mith_pw_LMdisease': '#d35400'}
 SYMBOLS = {'wsRGES': 'circle', 'sRGES_all': 'square', 'topline_wsRGES': 'diamond', 'topline_sRGES': 'diamond-open',
-           'srges': 'star', 'best': 'star-open', 'best_all': 'triangle-up', 'wsRGES_chen2017w': 'circle-open',
-           'TSR': 'x', 'sRGES_published': 'hexagon'}
+           'srges': 'star', 'srges_71off': 'star-diamond', 'best': 'star-open', 'best_all': 'triangle-up',
+           'wsRGES_chen2017w': 'circle-open', 'TSR': 'x', 'sRGES_published': 'hexagon'}
 DEFAULT_ON = {('BinChen2017_published', 'sRGES_published'), ('DEG', 'wsRGES'), ('DEG', 'srges'),
               ('mith', 'srges'), ('mith_LM', 'srges')}
 
@@ -276,7 +276,7 @@ def main():
         bcr_colls = (
             ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
             if line == 'HUH7'
-            else ('wsRGES', 'srges', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+            else ('wsRGES', 'srges', 'srges_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
         )
         for coll in bcr_colls:
             s = series(bcr, 'DEG', coll)
@@ -359,7 +359,7 @@ tr:hover td{background:#fffbe6;cursor:pointer}
    <option value="rank">per-model rank percentile</option>
    <option value="raw">raw score</option></select></label>
  <button id="all">show all</button><button id="none">hide all</button>
- <button id="single">validation-line only (srges, best)</button>
+ <button id="single">validation-line only (srges, srges_71off, best)</button>
  <span id="counts" style="font-size:13px;color:#444"></span>
 </div>
 <div id="plot"></div>
@@ -371,7 +371,7 @@ Cell colour: red = positive ρ, blue = negative ρ. Click a column header to sor
 <p class="note">x: drugs with an IC50 on the panel's cell line, ordered by increasing IC50. Left axis: IC50 (nM, log);
 IC50 markers coloured by drug class (red cytotoxic, blue non-cytotoxic, grey not in the Repurposing Hub).
 Right axis: each model's per-drug score, rescaled per model by the selected scale over all drugs of the panel
-(hover shows the raw score). Colour = representation, marker = collapse; stars = single validation-line collapses (srges, best).
+(hover shows the raw score). Colour = representation, marker = collapse; stars = single validation-line collapses (srges, srges_71off, best).
 Legend: n = drugs of the selected class with score and IC50; ρ = Spearman(score, IC50), positive = more negative score
 with lower IC50; n/a when n &lt; __MINN__. Annotated view: ρ|class = class-adjusted (partial) Spearman ρ given the
 drug class. Class views: Δ p = permutation p of ρ(non-cytotoxic) − ρ(cytotoxic) (class labels permuted, sizes fixed). Click a legend entry to toggle that model, double-click to isolate it.<br>
@@ -394,7 +394,7 @@ function draw(keep){
    hovertemplate:'%{x}<br>IC50 %{y:.4g} nM<br>%{customdata}<extra></extra>'}];
  p.traces.forEach((t,i)=>data.push({x:X,y:pick(t[s]),customdata:pick(t.raw),name:t.labels[k],mode:'markers',yaxis:'y2',
    visible:vis[i]?true:'legendonly',legendgroup:t.cfg,
-   marker:{color:t.color,symbol:t.symbol,size:t.coll==='srges'||t.coll==='best'?11:8,line:{width:1,color:t.color}},
+   marker:{color:t.color,symbol:t.symbol,size:t.coll==='srges'||t.coll==='srges_71off'||t.coll==='best'?11:8,line:{width:1,color:t.color}},
    hovertemplate:'%{x}<br>'+t.labels[k]+'<br>score %{customdata:.4f}<extra></extra>'}));
  const y2t={minmax:'score (per-model min–max)',rank:'score (per-model rank percentile)',raw:'score (raw)'}[s];
  Plotly.react('plot',data,{title:{text:p.label+(k==='all'?'':' — '+k.replace('_','-')+' drugs')},hovermode:'closest',
@@ -409,7 +409,7 @@ sc.onchange=()=>{keepVis();draw(true)};
 cl.onchange=()=>{keepVis();draw(true)};
 document.getElementById('all').onclick=()=>{vis=P[sel.value].traces.map(()=>true);draw(true)};
 document.getElementById('none').onclick=()=>{vis=P[sel.value].traces.map(()=>false);draw(true)};
-document.getElementById('single').onclick=()=>{vis=P[sel.value].traces.map(t=>t.coll==='srges'||t.coll==='best');draw(true)};
+document.getElementById('single').onclick=()=>{vis=P[sel.value].traces.map(t=>t.coll==='srges'||t.coll==='srges_71off'||t.coll==='best');draw(true)};
 const HEAD=['model','ρ all','n','ρ annotated','n','ρ|class','p','q','ρ cytotoxic','n','ρ non-cytotoxic','n','Δ (non − cyto)','perm p','q'];
 const RHO=new Set([1,3,5,8,10,12]),QCOL={6:7,13:14};
 let sortCol=5,sortDir=-1;

@@ -239,6 +239,7 @@ TCGA_COLLAPSE = {
     'topline_sRGES': 'topline_sRGES',
     'TSR': 'TSR',
     'srges': 'srges',
+    'srges_71off': 'srges_71off',
     'best': 'best',
     'best_all': 'best_all',
     'wsRGES_chen2017w': 'wsRGES_chen2017w',
@@ -1218,7 +1219,7 @@ function render() {
     const sts = Object.values(r.cells).map(c => c.status);
     if (mode === 'HAS_EVAL' && !sts.includes('eval')) return false;
     if (mode === 'HAS_GAP' && !(sts.includes('not_run') || sts.includes('raw_cs'))) return false;
-    if (mode === 'ONLY_UNRUN' && (sts.includes('eval') || sts.includes('run_only'))) return false;
+    if (mode === 'ONLY_UNRUN' && (sts.includes('eval') || sts.includes('run_only') || sts.includes('raw_cs') || !sts.includes('not_run'))) return false;
     if (q) {
       const hay = (r.label + ' ' + r.rep_desc + ' ' + r.summ_desc + ' ' + r.synonyms.join(' ')).toLowerCase();
       if (!hay.includes(q)) return false;

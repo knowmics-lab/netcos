@@ -6,16 +6,16 @@ differences against two reference scores.
 Design
 ------
 - Scores: every representation (DEG, DEG_LM, mith, mith_LM, mith_pw, mith_pw_filt, mith_sig) x per-drug collapse
-  (wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, srges, best, best_all, wsRGES_chen2017w, TSR when a
+  (wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, srges, srges_71off, best, best_all, wsRGES_chen2017w, TSR when a
   drug-wise CS run exists) of `tcga_wsRGES_per_drug_corrected.tsv` / `brca_lumA_wsRGES_per_drug_corrected.tsv`;
   the published Chen 2017 sRGES (`lincs_cancer_sRGES.csv`, column `sRGES`, BRCA file for both BRCA panels);
-  the 58-line `binchen_r` DEG scores (`*_per_drug_DEG__binchen_r.tsv`: wsRGES, srges, sRGES_all,
+  the 58-line `binchen_r` DEG scores (`*_per_drug_DEG__binchen_r.tsv`: wsRGES, srges, srges_71off, sRGES_all,
   wsRGES_chen2017w, topline_wsRGES, topline_sRGES).
 - IC50: SD8.xlsx rows with standard_type IC50 on the line (median per pert_iname, nM), or the per-compound
   medians of `LIHC_HUH7_vs_HEPG2_IC50_coverage.tsv` (SD8 and ChEMBL 37, HUH7 / HEPG2).
 - Panels (cancer signature -> validation line, IC50 source); role 'primary' = the validation line of
   each cancer (BRCA_LumA -> MCF7 SD8, LIHC -> HUH7 ChEMBL 37, COAD -> HT29 SD8), 'secondary' = the others.
-  On HUH7 panels the validation-line collapses (srges, best; computed on HEPG2) are not evaluated.
+  On HUH7 panels the validation-line collapses (srges, srges_71off, best; computed on HEPG2) are not evaluated.
 - Statistic: Spearman rho(score, IC50) on the drugs with both values; positive rho = more negative score
   with lower IC50. Two-sided p from scipy. 95% CI = 2.5/97.5 percentiles of B paired bootstrap resamples of
   the drugs (fixed seed). delta_vs_binchen = rho(model) - rho(Chen 2017 published) on the drugs shared by
@@ -82,7 +82,7 @@ MIN_N = 3
 FIG_MIN_N = 10
 
 REPS_ORDER = ['DEG', 'DEG_LM', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig']
-ALL_COLLAPSES = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'best', 'best_all',
+ALL_COLLAPSES = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'srges_71off', 'best', 'best_all',
                  'wsRGES_chen2017w', 'TSR']
 PICK_SHARED = ('mith_LM', 'sRGES_all')
 PICK_FULL = ('mith', 'TSR')
@@ -222,7 +222,7 @@ def eval_panel(panel, ic50, scores_df, bc, bcr_df):
     bcr_colls = (
         ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
         if line == 'HUH7'
-        else ('wsRGES', 'srges', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+        else ('wsRGES', 'srges', 'srges_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
     )
     for coll in bcr_colls:
         s = series(bcr_df, 'DEG', coll) if 'config' in bcr_df else None
@@ -231,7 +231,7 @@ def eval_panel(panel, ic50, scores_df, bc, bcr_df):
         rows.append(eval_row({**meta, 'config': 'DEG__binchen_r', 'collapse': coll, 'model': f'DEG__binchen_r | {coll}',
                               **flags(None, None)}, s, ic50, bc, deg))
 
-    colls = [c for c in ALL_COLLAPSES if not (line == 'HUH7' and c in ('srges', 'best'))]
+    colls = [c for c in ALL_COLLAPSES if not (line == 'HUH7' and c in ('srges', 'srges_71off', 'best'))]
     for cfg in REPS_ORDER:
         for coll in colls:
             s = series(scores_df, cfg, coll)
@@ -258,8 +258,8 @@ def tag(r):
 
 
 def plot_fig1_leaderboard(res):
-    keep = {'wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'TSR', 'sRGES_published'}
-    fig, axes = plt.subplots(2, 4, figsize=(27.0, 16.5))
+    keep = {'wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'srges_71off', 'TSR', 'sRGES_published'}
+    fig, axes = plt.subplots(2, 4, figsize=(27.0, 18.5))
     axes = axes.ravel()
     for ax, (pid, *_rest) in zip(axes, PANELS):
         sub = res[(res['panel'] == pid) & res['collapse'].isin(keep) & (res['n_drugs'] >= FIG_MIN_N)
@@ -304,8 +304,9 @@ def plot_fig1_leaderboard(res):
 
 
 def plot_fig2_matrix(res):
+    fig2_colls = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'srges_71off', 'TSR']
     row_specs = [('BinChen2017_published', 'sRGES_published')] + [
-        (cfg, coll) for cfg in REPS_ORDER for coll in ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'TSR']]
+        (cfg, coll) for cfg in REPS_ORDER for coll in fig2_colls]
     rows = [rc for rc in row_specs if len(res[(res['config'] == rc[0]) & (res['collapse'] == rc[1]) & (res['n_drugs'] >= FIG_MIN_N)])]
     pids = [p[0] for p in PANELS]
     shape = (len(rows), len(pids))
@@ -323,7 +324,7 @@ def plot_fig2_matrix(res):
         r = {'config': cfg, 'is_step3_pick_shared': (cfg, coll) == PICK_SHARED,
              'is_step3_pick_full': (cfg, coll) == PICK_FULL, 'is_step3_top_auroc': (cfg, coll) == TOP_AUROC}
         labels.append(('Chen 2017 published | sRGES' if cfg == 'BinChen2017_published' else f'{cfg} | {coll}') + tag(r))
-    fig, axes = plt.subplots(1, 2, figsize=(18.0, 12.5), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(18.0, 14.0), sharey=True)
     for ax, mat, sig, cmap, title in (
         (axes[0], mat_r, sig_r, 'RdBu_r', 'a) Spearman ρ (score, IC50); † = 95% CI excludes 0'),
         (axes[1], mat_d, sig_d, 'BrBG', 'b) Δρ = ρ(model) − ρ(Chen 2017 published), shared drugs; † = 95% CI excludes 0'),
@@ -342,7 +343,7 @@ def plot_fig2_matrix(res):
         ax.set_title(title, fontsize=9.5, fontweight='bold')
         ax.grid(False)
         fig.colorbar(im, ax=ax, fraction=0.04, pad=0.02)
-    fig.suptitle('Spearman ρ and Δρ vs the Chen 2017 published sRGES, every representation × six collapses (n ≥ 10 drugs)',
+    fig.suptitle(f'Spearman ρ and Δρ vs the Chen 2017 published sRGES, every representation × {len(fig2_colls)} collapses (n ≥ 10 drugs)',
                  fontsize=11.5, fontweight='bold')
     fig.tight_layout(rect=[0, 0, 1, 0.975])
     fig.savefig(IMG_DIR / 'step7_fig2_delta_vs_binchen.png', dpi=200)
