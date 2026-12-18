@@ -1,517 +1,1007 @@
 """
-Build an updateable, self-contained HTML snapshot of ALL NetCoS models (rows)
-across ALL diseases (columns):
-  other_outputs/TCGA_IC50_valid_x_random_negatives_case_studies_test/netcos_all_models_coverage_matrix.html
+Build the model x disease coverage matrix of the NetCoS drug-ranking models.
 
-Scans live repo tables and logs so re-running this script refreshes every
-status (green check / amber raw-CS-only / red X / N/A), drug count, labelled
-drug count, synonym list, and file location.
+Each model is a (representation, summarization) pair; each column is a disease
+panel. Every cell is resolved from the live tables and registries on disk and
+classified into one of five states: evaluated, ranked-only, raw-CS-only,
+not-run, or not-applicable. All counts (ranked drugs, evaluated drugs,
+positives / IC50 drugs, raw CS runs, cell lines) are read from the data, never
+written by hand.
 
-Usage:
-    python src/validations/TCGA_IC50_valid_x_random_negatives_case_studies_test/build_model_disease_coverage_matrix.py
+Design
+------
+Representations are the disease-signature transforms fed to the Connectivity
+Score; summarizations are the rules that collapse per-instance CS values into
+one score per drug. A model is "evaluated" only when a benchmark metric exists
+for it (Spearman correlation against IC50 for the cancer panels, AUROC against
+approved drugs for the case studies); per-drug rankings computed without such a
+metric are reported as ranked-only, and CS runs not yet collapsed to per-drug
+scores as raw-CS-only.
+
+Conventions the code relies on
+------------------------------
+- Connectivity Score sign: the most negative score is the strongest reversal.
+- Only runs computed with the bin_chen CS method are counted.
+- Landmark-restricted disease signatures act only through network propagation:
+  without MITHrIL, a landmark-filtered disease signature gives bit-identical
+  scores to the full signature, because the drug profiles are landmark-only.
+  Such cells are reported as not applicable, never as separate models.
+- Per-drug tables name the all-line unweighted summary `sRGES_all`; case-study
+  per-drug tables use `sRGES_weighted` / `sRGES_unweighted` / `*_top_median` /
+  `best`. Both nomenclatures are mapped to the canonical summary names here.
+
+Inputs (paths from conf.py)
+---------------------------
+- conf.BINCHEN_VALIDATION_OUT_DIR: step7_tcga_ic50_all_models.tsv,
+  step7d_ic50_by_cytotoxic_class.tsv, step7e_lmdis_checks.tsv,
+  tcga_wsRGES_per_drug_corrected.tsv, brca_lumA_wsRGES_per_drug_corrected.tsv,
+  tcga_wsRGES_per_drug_DEG__binchen_r.tsv,
+  brca_lumA_wsRGES_per_drug_DEG__binchen_r.tsv
+- conf.OOUT_DIR / 'validations' / <slug>: step3 per-disease metrics and
+  positives/pool tables
+- conf.case_study_paths(<slug>).oout_dir: <slug>_srges_per_drug.tsv
+- conf.BC_DISEASE_DATA / <cancer> / lincs_cancer_sRGES.csv
+- conf.LOGS_DIR / 'cs_runs.tsv', conf.OOUT_DIR / 'cs_runs_inventory.tsv'
+
+Outputs
+-------
+- conf.OOUT_DIR / 'validations' / <slug> / netcos_all_models_coverage_matrix.tsv
+  (one row per model x disease, machine readable)
+- conf.OOUT_DIR / 'validations' / <slug> / netcos_all_models_coverage_matrix.html
+  (interactive matrix, same data object)
+- the HTML is mirrored next to the validation dashboard in
+  conf.OOUT_DIR / <slug> / when that directory exists.
+
+Usage
+-----
+    cd src && PYTHONPATH=. python \
+        validations/TCGA_IC50_valid_x_random_negatives_case_studies_test/\
+build_model_disease_coverage_matrix.py
 """
 
 import json
-import math
+import re
 from datetime import datetime
-from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-OOUT = REPO_ROOT / 'other_outputs'
-LOGS_DIR = REPO_ROOT / 'logs'
-S7_DIR = OOUT / 'binchen2017_validation'
-S3_DIR = OOUT / 'validations' / 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
-CS_DIR = OOUT / 'case_studies'
-OUT_HTML = OOUT / 'TCGA_IC50_valid_x_random_negatives_case_studies_test' / 'netcos_all_models_coverage_matrix.html'
+import conf
+
+SLUG = 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
+
+S7_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
+S3_DIR = conf.OOUT_DIR / 'validations' / SLUG
+OUT_DIR = conf.OOUT_DIR / 'validations' / SLUG
+MIRROR_DIR = conf.OOUT_DIR / SLUG
+INVENTORY = conf.OOUT_DIR / 'cs_runs_inventory.tsv'
+
+CASE_STUDY_SLUGS = ('asthma_GSE152004', 'ipf', 'als_NYGC')
+
+# Connectivity Score runs are counted only from this date on (earlier runs use
+# a superseded score sign) and are rank-convention-current from KS_1BASED_FROM.
+CS_VALID_FROM = pd.Timestamp('2026-05-11')
+KS_1BASED_FROM = pd.Timestamp('2026-11-18')
+
+# Matched cancer cell line of each TCGA panel.
+MATCHED_LINE = {'BRCA_LumA': 'MCF7', 'BRCA': 'MCF7', 'LIHC': 'HEPG2', 'COAD': 'HT29'}
 
 
 # ---------------------------------------------------------------------------
-# Metadata: representations, summaries, diseases, descriptions & synonyms
+# Model grid
 # ---------------------------------------------------------------------------
 
 REPS = [
     ('BinChen2017_published', 'REF',
-     'Published Bin Chen et al. (2017, Nat. Comms.) sRGES scores loaded verbatim from lincs_cancer_sRGES.csv (never recomputed).',
+     'Bin Chen et al. (2017, Nat. Commun.) drug scores loaded verbatim from '
+     'lincs_cancer_sRGES.csv and never recomputed.',
      ['BinChen2017_published', 'Chen 2017 sRGES', 'lincs_cancer_sRGES.csv']),
     ('DEG', 'DEG',
-     'Differential Expression Genes (full gene set, log2FC) scored directly without MITHrIL network propagation. Uses corrected dose/time offsets.',
+     'Differentially expressed genes of the disease (full gene set, log2FC) scored '
+     'directly against the drug profiles, without network propagation '
+     '(cs_mith=0, cs_on_LM=0).',
      ['DEG', 'DEGs', 'cs_mith=0, cs_on_LM=0']),
     ('DEG_LM', 'DEG',
-     'Differential Expression Genes restricted to the 978 LINCS Landmark genes at the Connectivity Score stage (cs_on_LM=1).',
+     'Differentially expressed genes restricted to the 978 LINCS landmark genes at '
+     'the Connectivity Score stage (cs_mith=0, cs_on_LM=1). Distinct from DEG only '
+     'for drug profiles that span more than the landmark genes.',
      ['DEG_LM', 'DEGs_LM', 'cs_mith=0, cs_on_LM=1']),
     ('DEG__binchen_r', 'DEG',
-     'Full DEG with Chen 2017 original R offset-indexing bug (srges_diff_mode="binchen_r", which swaps low/24h and high/6h offsets).',
+     'Full disease DEGs scored with the dose/time offset indexing of the original '
+     'Chen 2017 R implementation (srges_diff_mode="binchen_r"), which assigns the '
+     'high-dose/6 h offset to low-dose/24 h instances and the high-dose/24 h offset '
+     'to high-dose/6 h instances.',
      ['DEG__binchen_r', 'DEG (binchen_r)', 'srges_diff_mode=binchen_r']),
     ('mith', 'MITHrIL',
-     'MITHrIL network-propagated gene/node perturbations across all pathway genes (full MITHrIL node output, cs_mith=1, cs_on_LM=0).',
+     'MITHrIL network-propagated node perturbations over all pathway genes '
+     '(cs_mith=1, cs_on_LM=0, CS_ON_PATHWAYS=0).',
      ['mith', 'MITHrIL', 'mith_nodes', 'cs_mith=1, cs_on_LM=0, CS_ON_PATHWAYS=0']),
     ('mith_LM', 'MITHrIL',
-     'MITHrIL network-propagated gene/node perturbations restricted to the 978 LINCS Landmark genes at the CS stage (cs_mith=1, cs_on_LM=1).',
+     'MITHrIL node perturbations restricted to the 978 LINCS landmark genes at the '
+     'Connectivity Score stage (cs_mith=1, cs_on_LM=1, CS_ON_PATHWAYS=0).',
      ['mith_LM', 'MITHrIL_LM', 'cs_mith=1, cs_on_LM=1, CS_ON_PATHWAYS=0']),
     ('mith_pw', 'MITHrIL',
-     'MITHrIL pathway-level total accumulation perturbations across all 2,159 KEGG/Reactome pathways (CS_ON_PATHWAYS=1).',
+     'MITHrIL pathway-level total accumulation over all KEGG/Reactome pathways '
+     '(cs_mith=1, CS_ON_PATHWAYS=1).',
      ['mith_pw', 'MITHrIL_pathways', 'cs_mith=1, CS_ON_PATHWAYS=1']),
     ('mith_pw_filt', 'MITHrIL',
-     'MITHrIL pathway-level perturbations after Step 4 structural filtering: 2,073 pathways kept (86 KEGG global/overview, Reactome top-level, and >300-node pathways excluded).',
-     ['mith_pw_filt', '<disease>_pwfilt', 'mith_pw (2,073 filtered)']),
+     'MITHrIL pathway-level perturbations after the structural pathway filter '
+     '(global/overview KEGG maps, Reactome top-level pathways and pathways above '
+     '300 nodes removed).',
+     ['mith_pw_filt', '<disease>_pwfilt', 'filtered mith_pw']),
+    ('mith_sig', 'MITHrIL',
+     'MITHrIL full-network perturbations filtered on both the disease and the drug '
+     'side to the significant disease DEGs (adjusted p <= 0.05) before the '
+     'Connectivity Score.',
+     ['mith_sig', 'mith significant-DEG filtered']),
 ]
 
 SUMMARIES = [
     ('wsRGES',
-     '64-line disease-similarity-weighted sRGES across all 71 LINCS cell lines (CCLE/HPA/GEO expression correlation weights, corrected dose/time offsets).',
-     ['wsRGES', 'weighted sRGES', 'wsRGES_64lines']),
+     'Disease-similarity-weighted sRGES across all LINCS cell lines, using the '
+     'transcriptomic correlation of each line with the disease as weight and the '
+     'corrected dose/time offsets.',
+     ['wsRGES', 'weighted sRGES', 'sRGES_weighted']),
     ('sRGES',
-     'Unweighted sRGES across all 71 LINCS cell lines (equal weight w=1, corrected dose/time offsets). Called "sRGES_all" in TCGA Step 7 tables and "sRGES" in Step 3 case studies.',
-     ['sRGES', 'sRGES_all', 'unweighted sRGES']),
+     'Unweighted sRGES across all LINCS cell lines (equal weight w=1, corrected '
+     'dose/time offsets). Named sRGES_all in the TCGA per-drug tables and '
+     'sRGES_unweighted in the case-study per-drug tables.',
+     ['sRGES', 'sRGES_all', 'sRGES_unweighted', 'unweighted sRGES']),
     ('topline_wsRGES',
-     'Similarity-weighted sRGES restricted to cell lines whose transcriptomic correlation with the disease exceeds the median random correlation.',
-     ['topline_wsRGES', 'wsRGES_median_best']),
+     'Similarity-weighted sRGES restricted to the cell lines whose transcriptomic '
+     'correlation with the disease exceeds the median random correlation.',
+     ['topline_wsRGES', 'sRGES_weighted_top_median']),
     ('topline_sRGES',
-     'Unweighted sRGES restricted to cell lines whose transcriptomic correlation with the disease exceeds the median random correlation.',
-     ['topline_sRGES', 'sRGES_median_best']),
+     'Unweighted sRGES restricted to the cell lines whose transcriptomic '
+     'correlation with the disease exceeds the median random correlation.',
+     ['topline_sRGES', 'sRGES_unweighted_top_median']),
     ('TSR',
-     'Koudijs-style Transcriptomic Signature Reversion: drug perturbations are collapsed across cell lines/doses/times into one consensus profile BEFORE computing Connectivity Score (3,221 drugs).',
+     'Transcriptomic Signature Reversion: drug perturbations are collapsed across '
+     'cell lines, doses and times into one consensus profile before the '
+     'Connectivity Score (drug_collapsed_before_cs=1).',
      ['TSR', 'drug_collapsed_before_cs=1', 'Koudijs TSR']),
     ('srges',
-     'Single matched cancer cell-line sRGES (MCF7 for BRCA/BRCA_LumA, HEPG2 for LIHC, HT29 for COAD; matches Bin Chen 2017 Fig. 3 recipe). Cancer-only.',
-     ['srges', 'matched_line_sRGES', 'Fig. 3 recipe']),
+     'sRGES computed on the single cancer cell line matched to the disease (MCF7 '
+     'for BRCA and BRCA_LumA, HEPG2 for LIHC, HT29 for COAD), with the dose/time '
+     'offsets estimated on that line. Cancer panels only.',
+     ['srges', 'matched_line_sRGES']),
+    ('srges_71off',
+     'sRGES on the single matched cancer cell line, using dose/time offsets '
+     'estimated across all 71 LINCS cell lines instead of the matched line alone. '
+     'Cancer panels only.',
+     ['srges_71off', 'matched_line_sRGES_71line_offsets']),
     ('best',
-     'Most-negative single perturbation instance in the matched cancer cell line (MCF7 / HEPG2 / HT29). Cancer-only.',
+     'Most negative single perturbation instance in the matched cancer cell line. '
+     'Cancer panels only.',
      ['best', 'best_matched_line']),
     ('best_all',
-     'Most-negative single perturbation instance across all 71 LINCS cell lines (prone to extreme-value bias for frequently profiled drugs).',
-     ['best_all', 'min_all_instances']),
+     'Most negative single perturbation instance across all LINCS cell lines '
+     '(sensitive to extreme values for frequently profiled drugs).',
+     ['best_all', 'min_all_instances', 'best (case-study per-drug tables)']),
     ('wsRGES_chen2017w',
-     'Weighted sRGES using Bin Chen 2017 original published TCGA cell-line weights (cancer-only; not defined for non-cancer diseases).',
-     ['wsRGES_chen2017w', 'chen2017_weights']),
+     'Weighted sRGES using the published Chen 2017 TCGA cell-line weights. Defined '
+     'for the TCGA cancer panels only; this is the summarization of the published '
+     'Chen 2017 scores.',
+     ['wsRGES_chen2017w', 'chen2017_weights', 'sRGES (Chen 2017 naming)']),
 ]
 
 DISEASES = [
-    # (id, short_label, group, is_cancer, is_lmdis, description, synonyms)
-    ('BRCA_LumA', 'BRCA_LumA', 'TCGA Cancer (Full DEGs)', True, False,
-     'TCGA Luminal A breast cancer (564 LumA vs 113 normal); ChEMBL IC50 validated on MCF7 (SD8).',
+    # (id, short, group, is_cancer, is_lmdis, base description, synonyms)
+    ('BRCA_LumA', 'BRCA_LumA', 'TCGA cancer (full DEGs)', True, False,
+     'TCGA Luminal A breast cancer (LumA tumours vs normal); IC50 validation on MCF7.',
      ['BRCA_LumA', 'BRCA_LumA__MCF7__SD8', 'brca_lumA', 'BRCA_LumA_pwfilt']),
-    ('BRCA', 'BRCA (bulk)', 'TCGA Cancer (Full DEGs)', True, False,
-     'TCGA bulk breast cancer (Bin Chen 2017 signature); ChEMBL IC50 validated on MCF7 (SD8).',
+    ('BRCA', 'BRCA (bulk)', 'TCGA cancer (full DEGs)', True, False,
+     'TCGA bulk breast cancer (Chen 2017 signature); IC50 validation on MCF7.',
      ['BRCA', 'BRCA__MCF7__SD8', 'BRCA_pwfilt']),
-    ('LIHC', 'LIHC', 'TCGA Cancer (Full DEGs)', True, False,
-     'TCGA liver hepatocellular carcinoma; ChEMBL IC50 validated on HUH7 (ChEMBL 37 & SD8) and HEPG2 (SD8 & ChEMBL 37).',
+    ('LIHC', 'LIHC', 'TCGA cancer (full DEGs)', True, False,
+     'TCGA liver hepatocellular carcinoma; IC50 validation on HUH7 and HEPG2.',
      ['LIHC', 'LIHC__HUH7__ChEMBL37', 'LIHC__HEPG2__SD8', 'LIHC_pwfilt']),
-    ('COAD', 'COAD', 'TCGA Cancer (Full DEGs)', True, False,
-     'TCGA colorectal adenocarcinoma; ChEMBL IC50 validated on HT29 (SD8).',
+    ('COAD', 'COAD', 'TCGA cancer (full DEGs)', True, False,
+     'TCGA colorectal adenocarcinoma; IC50 validation on HT29.',
      ['COAD', 'COAD__HT29__SD8', 'COAD_pwfilt']),
-    ('BRCA_LM', 'BRCA_LM', 'TCGA Grid Search (LMdis)', True, True,
-     'TCGA BRCA restricted to 978 landmark genes BEFORE MITHrIL/CS (Fig. 3 hyperparameter grid search; MCF7 IC50).',
-     ['BRCA_LM', 'BRCA (LMdis)']),
-    ('LIHC_LM', 'LIHC_LM', 'TCGA Grid Search (LMdis)', True, True,
-     'TCGA LIHC restricted to 978 landmark genes BEFORE MITHrIL/CS (Fig. 3 hyperparameter grid search; HEPG2 IC50).',
-     ['LIHC_LM', 'LIHC (LMdis)']),
-    ('COAD_LM', 'COAD_LM', 'TCGA Grid Search (LMdis)', True, True,
-     'TCGA COAD restricted to 978 landmark genes BEFORE MITHrIL/CS (Fig. 3 hyperparameter grid search; HT29 IC50).',
-     ['COAD_LM', 'COAD (LMdis)']),
-    ('asthma_GSE152004', 'Asthma', 'Non-Cancer Case Studies', False, False,
-     'Asthma (GSE152004 airway epithelium); RepoDB approved drugs (18 full / 9 shared positives).',
+    ('BRCA_LM', 'BRCA_LM', 'TCGA landmark disease signature', True, True,
+     'TCGA BRCA disease signature restricted to the 978 landmark genes before '
+     'propagation and scoring; IC50 validation on MCF7.',
+     ['BRCA_LM', 'BRCA (LMdisease)', 'mith_LMdisease']),
+    ('LIHC_LM', 'LIHC_LM', 'TCGA landmark disease signature', True, True,
+     'TCGA LIHC disease signature restricted to the 978 landmark genes before '
+     'propagation and scoring; IC50 validation on HEPG2.',
+     ['LIHC_LM', 'LIHC (LMdisease)', 'mith_LMdisease']),
+    ('COAD_LM', 'COAD_LM', 'TCGA landmark disease signature', True, True,
+     'TCGA COAD disease signature restricted to the 978 landmark genes before '
+     'propagation and scoring; IC50 validation on HT29.',
+     ['COAD_LM', 'COAD (LMdisease)', 'mith_LMdisease']),
+    ('asthma_GSE152004', 'Asthma', 'Non-cancer case studies', False, False,
+     'Asthma (GSE152004 nasal airway epithelium); benchmark against approved drugs.',
      ['asthma_GSE152004', 'Asthma', 'asthma_GSE152004_pwfilt']),
-    ('ipf', 'IPF', 'Non-Cancer Case Studies', False, False,
-     'Idiopathic Pulmonary Fibrosis; 2 approved drugs (pirfenidone, nintedanib).',
+    ('ipf', 'IPF', 'Non-cancer case studies', False, False,
+     'Idiopathic pulmonary fibrosis; benchmark against approved drugs.',
      ['ipf', 'IPF', 'ipf_pwfilt']),
-    ('als_NYGC', 'ALS (NYGC)', 'Non-Cancer Case Studies', False, False,
-     'Amyotrophic Lateral Sclerosis (NYGC post-mortem); 2 full (riluzole, edaravone) / 1 shared (riluzole) approved drugs.',
+    ('als_NYGC', 'ALS (NYGC)', 'Non-cancer case studies', False, False,
+     'Amyotrophic lateral sclerosis (NYGC post-mortem cortex); benchmark against '
+     'approved drugs.',
      ['als_NYGC', 'ALS', 'als_NYGC_pwfilt']),
-    ('stan_als_tdp43', 'ALS iPSC TDP-43', 'Non-Cancer Case Studies', False, False,
-     'Van Vactor collaboration (iPSC TDP-43 ALS: TvY & NvEV contrasts); TSR CS runs logged in cs_runs.tsv.',
-     ['stan_als_tdp43_TvY', 'stan_als_tdp43_NvEV', 'iPSC_TDP43_VanVactor']),
-    ('mir29_antagomir', 'miR-29 Antagomir', 'Non-Cancer Case Studies', False, False,
-     'Pizzorusso miR-29 antagomir case study; mouse-to-human gene mapping complete, awaiting CS runs.',
+    ('stan_als_tdp43', 'ALS iPSC TDP-43', 'Non-cancer case studies', False, False,
+     'iPSC TDP-43 ALS model, TvY and NvEV contrasts; no drug benchmark defined yet.',
+     ['stan_als_tdp43_TvY', 'stan_als_tdp43_NvEV']),
+    ('mir29_antagomir', 'miR-29 antagomir', 'Non-cancer case studies', False, False,
+     'miR-29 antagomir case study; mouse-to-human ortholog mapping available.',
      ['mir29_antagomir', 'mir29']),
 ]
 
+# Disk collapse name -> canonical summary, per table family.
+TCGA_COLLAPSE = {
+    'wsRGES': 'wsRGES',
+    'sRGES': 'sRGES_all',
+    'topline_wsRGES': 'topline_wsRGES',
+    'topline_sRGES': 'topline_sRGES',
+    'TSR': 'TSR',
+    'srges': 'srges',
+    'best': 'best',
+    'best_all': 'best_all',
+    'wsRGES_chen2017w': 'wsRGES_chen2017w',
+}
+
+CASE_STUDY_COLLAPSE_MAP = {
+    'sRGES_weighted': 'wsRGES',
+    'sRGES_unweighted': 'sRGES',
+    'sRGES_weighted_top_median': 'topline_wsRGES',
+    'sRGES_unweighted_top_median': 'topline_sRGES',
+    'best': 'best_all',
+}
+# Computed in the case-study per-drug tables but not part of the model grid.
+CASE_STUDY_UNTRACKED_COLLAPSES = {'sRGES_weighted_top_q3', 'sRGES_unweighted_top_q3'}
+
+STATUSES = ('eval', 'run_only', 'raw_cs', 'not_run', 'na')
+
 
 # ---------------------------------------------------------------------------
-# Live data loaders
+# Loading
 # ---------------------------------------------------------------------------
 
-def load_all_sources():
+_RUN_ID_DATE_RE = re.compile(r'^(\d{2})_(\d{2})_(\d{4})_')
+
+
+def _parse_run_id_date(series):
+    """Extract the leading DD_MM_YYYY date from cs_run_id values (NaT if absent)."""
+    extracted = series.astype(str).str.extract(_RUN_ID_DATE_RE)
+    ymd = extracted[2] + '-' + extracted[1] + '-' + extracted[0]
+    return pd.to_datetime(ymd, format='%Y-%m-%d', errors='coerce')
+
+
+def _parse_ts(series, run_id_series=None):
+    """Parse registry timestamps (ISO or DD/MM/YYYY) with cs_run_id date fallback."""
+    out = pd.Series(pd.NaT, index=series.index, dtype='datetime64[ns]')
+    for fmt in (
+        '%Y-%m-%d %H:%M:%S',
+        '%Y-%m-%dT%H:%M:%S.%f',
+        '%Y-%m-%dT%H:%M:%S',
+        '%Y-%m-%d %H:%M:%S.%f',
+        '%d/%m/%Y %H:%M:%S',
+        '%d/%m/%Y %H:%M',
+        '%Y-%m-%d',
+        '%d/%m/%Y',
+    ):
+        missing = out.isna()
+        if not missing.any():
+            break
+        out.loc[missing] = pd.to_datetime(series.loc[missing], format=fmt, errors='coerce')
+    if out.isna().any() and run_id_series is not None:
+        missing = out.isna()
+        out.loc[missing] = _parse_run_id_date(run_id_series.loc[missing])
+    if out.isna().any():
+        bad = series[out.isna()].unique()[:5]
+        raise ValueError(f'unparseable timestamps: {list(bad)}')
+    return out
+
+
+def _is_bin_chen(row):
+    """CS method of a registry row, falling back to the method tag in cs_run_id."""
+    method = str(row['CS_METHOD'])
+    if method and method.lower() != 'nan':
+        return method == 'bin_chen'
+    rid = str(row['cs_run_id'])
+    return rid.endswith('_bin_chen_connectivity_score')
+
+
+def load_sources():
     s7 = pd.read_csv(S7_DIR / 'step7_tcga_ic50_all_models.tsv', sep='\t')
-    t_tcga = pd.read_csv(S7_DIR / 'tcga_wsRGES_per_drug_corrected.tsv', sep='\t',
-                         usecols=['cancer', 'config', 'collapse', 'pert_iname'])
-    t_luma = pd.read_csv(S7_DIR / 'brca_lumA_wsRGES_per_drug_corrected.tsv', sep='\t',
-                         usecols=['cancer', 'config', 'collapse', 'pert_iname'])
-    t_tcga_bc = pd.read_csv(S7_DIR / 'tcga_wsRGES_per_drug_DEG__binchen_r.tsv', sep='\t',
-                            usecols=['cancer', 'config', 'collapse', 'pert_iname'])
-    t_luma_bc = pd.read_csv(S7_DIR / 'brca_lumA_wsRGES_per_drug_DEG__binchen_r.tsv', sep='\t',
-                            usecols=['cancer', 'config', 'collapse', 'pert_iname'])
-    tcga_per_drug = pd.concat([t_tcga, t_luma, t_tcga_bc, t_luma_bc], ignore_index=True)
+    s7d = pd.read_csv(S7_DIR / 'step7d_ic50_by_cytotoxic_class.tsv', sep='\t')
+    s7d = s7d[s7d['drug_class'] == 'all'].copy()
+    lmdis_checks = pd.read_csv(S7_DIR / 'step7e_lmdis_checks.tsv', sep='\t')
 
-    # Step 3 per-disease metrics (MITHrIL + DEG)
-    pd_m = pd.read_csv(S3_DIR / 'step3_per_disease_metrics.tsv', sep='\t')
-    pd_d = pd.read_csv(S3_DIR / 'step3_deg_per_disease_metrics.tsv', sep='\t')
-    s3_pd = pd.concat([pd_m, pd_d], ignore_index=True)
-    s3_pd = s3_pd[(s3_pd['scheme'] == 'exact') & (s3_pd['pfilter'] == 'none')].copy()
+    cols = ['cancer', 'config', 'collapse', 'pert_iname']
+    per_drug_files = {
+        'tcga_wsRGES_per_drug_corrected.tsv': None,
+        'brca_lumA_wsRGES_per_drug_corrected.tsv': None,
+        'tcga_wsRGES_per_drug_DEG__binchen_r.tsv': 'DEG__binchen_r',
+        'brca_lumA_wsRGES_per_drug_DEG__binchen_r.tsv': 'DEG__binchen_r',
+    }
+    frames, counts, source_of = [], {}, {}
+    for fname, relabel in per_drug_files.items():
+        t = pd.read_csv(S7_DIR / fname, sep='\t', usecols=cols)
+        if relabel is not None:
+            observed = set(t['config'].unique())
+            assert observed == {'DEG'}, f'{fname}: unexpected config values {observed}'
+            t['config'] = relabel
+        n = t.groupby(['cancer', 'config', 'collapse'])['pert_iname'].nunique()
+        for key, value in n.items():
+            assert key not in counts, f'duplicate per-drug block {key} in {fname}'
+            counts[key] = int(value)
+            source_of[key] = f'other_outputs/binchen2017_validation/{fname}'
+        frames.append(t)
+    tcga_counts, tcga_source = counts, source_of
 
-    # Case-study per-drug tables
-    cs_per_drug = {}
-    for slug in ('asthma_GSE152004', 'ipf', 'als_NYGC'):
-        p = CS_DIR / slug / f'{slug}_srges_per_drug.tsv'
-        if p.exists():
-            cs_per_drug[slug] = pd.read_csv(p, sep='\t', usecols=['config', 'collapse', 'pert_iname'])
+    # Published Chen 2017 scores, read from their own release files.
+    published = {}
+    for cancer in ('BRCA', 'LIHC', 'COAD'):
+        path = conf.BC_DISEASE_DATA / cancer / 'lincs_cancer_sRGES.csv'
+        if path.exists():
+            published[cancer] = {
+                'n': int(pd.read_csv(path, usecols=['pert_iname'])['pert_iname'].nunique()),
+                'file': 'DATA_DIR/' + str(path.relative_to(conf.DATA_DIR)),
+            }
+    # The LumA panel is scored against the bulk BRCA published table.
+    if 'BRCA' in published:
+        published['BRCA_LumA'] = published['BRCA']
 
-    # Raw CS runs registry (post-11/05/2026 bin_chen only)
-    cs_log = pd.read_csv(LOGS_DIR / 'cs_runs.tsv', sep='\t', dtype=str)
-    cs_log = cs_log[(cs_log['CS_METHOD'] == 'bin_chen') & (cs_log['timestamp'] >= '2026-05-11')].copy()
+    # Case-study approved-drug benchmark tables.
+    s3_metrics = pd.concat([
+        pd.read_csv(S3_DIR / 'step3_per_disease_metrics.tsv', sep='\t'),
+        pd.read_csv(S3_DIR / 'step3_deg_per_disease_metrics.tsv', sep='\t'),
+    ], ignore_index=True)
+    s3_metrics = s3_metrics[(s3_metrics['scheme'] == 'exact') &
+                            (s3_metrics['pfilter'] == 'none')].copy()
+    s3_pool = pd.concat([
+        pd.read_csv(S3_DIR / 'step3_positives_and_pool.tsv', sep='\t'),
+        pd.read_csv(S3_DIR / 'step3_deg_positives_and_pool.tsv', sep='\t'),
+    ], ignore_index=True)
+    s3_pool = s3_pool[s3_pool['pfilter'] == 'none'].copy()
 
-    def cs_rep(r):
-        dis = str(r['disease_run_id'])
-        if dis.endswith('_pwfilt'):
-            return 'mith_pw_filt'
-        m = str(r['mith']) in ('1', '1.0', 'True')
-        lm = str(r['cs_on_LM']) in ('1', '1.0', 'True')
-        pw = str(r['CS_ON_PATHWAYS']) in ('1', '1.0', 'True')
-        if m and pw:
-            return 'mith_pw'
-        if m and lm:
-            return 'mith_LM'
-        if m:
-            return 'mith'
-        return 'DEG_LM' if lm else 'DEG'
+    # Case-study per-drug rankings, with the collapse names mapped to the grid.
+    cs_counts, cs_files = {}, {}
+    for slug in CASE_STUDY_SLUGS:
+        path = conf.case_study_paths(slug).oout_dir / f'{slug}_srges_per_drug.tsv'
+        if not path.exists():
+            continue
+        t = pd.read_csv(path, sep='\t', usecols=['config', 'collapse', 'pert_iname'])
+        unknown = (set(t['collapse'].unique())
+                   - set(CASE_STUDY_COLLAPSE_MAP) - CASE_STUDY_UNTRACKED_COLLAPSES)
+        assert not unknown, f'{path.name}: unmapped collapse names {sorted(unknown)}'
+        for (cfg, coll), n in t.groupby(['config', 'collapse'])['pert_iname'].nunique().items():
+            summ = CASE_STUDY_COLLAPSE_MAP.get(coll)
+            if summ is None:
+                continue
+            cs_counts[(slug, cfg, summ)] = int(n)
+            cs_files[(slug, cfg, summ)] = f'other_outputs/case_studies/{slug}/{path.name}'
 
-    cs_log['rep'] = cs_log.apply(cs_rep, axis=1)
+    # Raw CS run registry.
+    cs_all = pd.read_csv(conf.LOGS_DIR / 'cs_runs.tsv', sep='\t', dtype=str)
+    cs_all['_ts'] = _parse_ts(cs_all['timestamp'], cs_all['cs_run_id'])
+    cs_all['_id_dt'] = _parse_run_id_date(cs_all['cs_run_id'])
+    ts_by_run = cs_all.drop_duplicates('cs_run_id', keep='last').set_index('cs_run_id')['_ts']
+    cs_log = cs_all[cs_all.apply(_is_bin_chen, axis=1)]
+    cs_log = cs_log[
+        (cs_log['_ts'] >= CS_VALID_FROM)
+        & (cs_log['_id_dt'].isna() | (cs_log['_id_dt'] >= CS_VALID_FROM))
+    ].copy()
+    cs_log['rep'] = cs_log.apply(_registry_rep, axis=1)
     cs_log['base_dis'] = cs_log['disease_run_id'].str.replace('_pwfilt$', '', regex=True)
     cs_log['is_tsr'] = cs_log['drug_collapsed_before_cs'].isin(['1', '1.0', 'True'])
+    # Latest run per distinct configuration.
+    dedup_keys = ['disease_run_id', 'drug_run_id', 'mith', 'cs_on_LM',
+                  'CS_ON_PATHWAYS', 'drug_collapsed_before_cs']
+    cs_log = (cs_log.sort_values('_ts')
+                    .drop_duplicates(subset=dedup_keys, keep='last')
+                    .copy())
 
-    # Grid search log (post-11/05/2026 bin_chen)
-    gs = pd.read_csv(LOGS_DIR / 'BinChen2017_chembl_validation_IC50_correlation_runs.tsv', sep='\t', dtype=str)
-    gs = gs[(gs['CS_METHOD'] == 'bin_chen') & (gs['datetime'] >= '2026-05-11')].copy()
+    inv = pd.read_csv(INVENTORY, sep='\t', dtype=str)
+    inv = inv[inv['CS_METHOD'] == 'bin_chen'].copy()
+    inv['_ts'] = inv['cs_run_id'].map(ts_by_run)
+    assert inv['_ts'].notna().all(), 'inventory runs missing from the run registry'
+    assert (inv['_ts'] >= CS_VALID_FROM).all(), 'inventory holds superseded-sign runs'
 
-    def post_cutoff(rid):
-        parts = str(rid).split('_')
-        if len(parts) >= 3 and parts[2].isdigit() and len(parts[2]) == 4:
-            return (int(parts[2]), int(parts[1]), int(parts[0])) >= (2026, 5, 11)
-        return True
-
-    gs = gs[gs['cs_run_id'].map(post_cutoff)].copy()
-
-    def gs_rep(r):
-        m = str(r['cs_mith']) in ('1', '1.0', 'True')
-        lm = str(r['cs_on_LM']) in ('1', '1.0', 'True')
-        pw = str(r['CS_ON_PATHWAYS']) in ('1', '1.0', 'True')
-        if m and pw:
-            return 'mith_pw'
-        if m and lm:
-            return 'mith_LM'
-        if m:
-            return 'mith'
-        return 'DEG_LM' if lm else 'DEG'
-
-    gs['rep'] = gs.apply(gs_rep, axis=1)
-    gs['n_f'] = pd.to_numeric(gs['n_unique_drugs'], errors='coerce')
-    gs['r_f'] = pd.to_numeric(gs['spearman_r'], errors='coerce')
-
-    return s7, tcga_per_drug, s3_pd, cs_per_drug, cs_log, gs
+    return dict(s7=s7, s7d=s7d, lmdis_checks=lmdis_checks,
+                tcga_counts=tcga_counts, tcga_source=tcga_source,
+                published=published, s3_metrics=s3_metrics, s3_pool=s3_pool,
+                cs_counts=cs_counts, cs_files=cs_files, cs_log=cs_log, inv=inv)
 
 
-def tcga_panel_prefix(dis_id):
-    return f'{dis_id}__'
+def _registry_rep(row):
+    """Representation of a cs_runs.tsv row, from its flags and disease id."""
+    if str(row['disease_run_id']).endswith('_pwfilt'):
+        return 'mith_pw_filt'
+    truthy = ('1', '1.0', 'True')
+    mith = str(row['mith']) in truthy
+    lm = str(row['cs_on_LM']) in truthy
+    pw = str(row['CS_ON_PATHWAYS']) in truthy
+    if mith and pw:
+        return 'mith_pw'
+    if mith and lm:
+        return 'mith_LM'
+    if mith:
+        return 'mith'
+    return 'DEG_LM' if lm else 'DEG'
 
 
-def is_not_applicable(rep, summ, dis_id, is_cancer, is_lmdis):
+# ---------------------------------------------------------------------------
+# Applicability
+# ---------------------------------------------------------------------------
+
+def not_applicable_reason(rep, summ, is_cancer, is_lmdis):
+    """Why a (representation, summarization, disease) cell cannot exist, or None."""
     if rep == 'BinChen2017_published':
-        if summ != 'sRGES':
-            return 'Bin Chen 2017 only published all-line sRGES (and matched-line srges in Fig. 3).'
+        if summ != 'wsRGES_chen2017w':
+            return ('The published Chen 2017 scores exist only in their weighted '
+                    'all-line form; no other summarization was released.')
         if not is_cancer or is_lmdis:
-            return 'Bin Chen 2017 published sRGES exists only for TCGA bulk cancers (BRCA, LIHC, COAD; also evaluated against BRCA_LumA).'
+            return ('Published Chen 2017 scores exist only for the TCGA bulk cancer '
+                    'signatures (BRCA, LIHC, COAD; the LumA panel is scored against '
+                    'the BRCA table).')
         return None
+    if not is_cancer and summ in ('srges', 'srges_71off', 'best', 'wsRGES_chen2017w'):
+        return (f'{summ} needs a single matched cancer cell line or the Chen 2017 '
+                'TCGA cell-line weights, which are not defined for a non-cancer '
+                'disease.')
     if rep == 'DEG__binchen_r' and summ in ('TSR', 'best', 'best_all'):
-        return 'Chen 2017 R offset-indexing bug only affects offset-adjusted sRGES/wsRGES/topline/srges, not TSR or best.'
-    if not is_cancer and summ in ('srges', 'best', 'wsRGES_chen2017w'):
-        return f'{summ} requires a single matched cancer cell line or Bin Chen 2017 TCGA cancer weights — not applicable to non-cancer diseases.'
-    if is_lmdis and summ in ('wsRGES', 'sRGES', 'topline_wsRGES', 'topline_sRGES', 'TSR', 'best_all', 'wsRGES_chen2017w'):
-        return None  # could theoretically be run, just not run -> X
-    if is_lmdis and rep in ('DEG__binchen_r', 'mith_pw_filt'):
-        return None
+        return ('The binchen_r offset indexing only changes offset-adjusted sRGES '
+                'variants; TSR and single-instance minima are unaffected and '
+                'identical to DEG.')
+    if is_lmdis and rep in ('DEG', 'DEG_LM', 'DEG__binchen_r'):
+        return ('Without network propagation, restricting the disease signature to '
+                'the landmark genes leaves the score unchanged, because the drug '
+                'profiles are landmark-only: identical to the same model on the '
+                'full disease signature.')
+    if rep == 'DEG_LM' and summ != 'TSR':
+        return ('Per-instance drug profiles are landmark-only, so restricting the '
+                'disease signature to the landmark genes at the scoring stage leaves '
+                'the score identical to DEG. The two differ only for the TSR '
+                'consensus profiles, which span the full gene set.')
     return None
 
 
+# ---------------------------------------------------------------------------
+# Cell builders
+# ---------------------------------------------------------------------------
+
+def _cell(status, **kw):
+    cell = {
+        'status': status, 'n_ranked': None, 'n_evaluated': None,
+        'n_positives_or_ic50': None, 'metric_name': '', 'metric_value': None,
+        'n_raw_cs_runs': 0, 'n_cell_lines': None, 'ks_convention': '',
+        'sub_label': '', 'details': '', 'synonyms': [], 'files': [], 'notes': '',
+    }
+    cell.update(kw)
+    return cell
+
+
+def _fmt(n):
+    return f'{n:,}' if n is not None else '?'
+
+
+class RawIndex:
+    """Raw CS runs of the current inventory, keyed by (panel, representation, route)."""
+
+    def __init__(self, inv):
+        self.groups = {}
+        for (panel, cfg, route), g in inv.groupby(['panel', 'configuration', 'route']):
+            lines = sorted(set(g['cell_line']) - {'all'})
+            latest = g['_ts'].max()
+            self.groups[(panel, cfg, route)] = {
+                'n_runs': len(g),
+                'n_cell_lines': len(lines) if lines else None,
+                'latest': latest,
+                'run_id': g.sort_values('_ts').iloc[-1]['cs_run_id'],
+                'ks': '1-based' if latest >= KS_1BASED_FROM else '0-based',
+            }
+        self.used = set()
+
+    def get(self, panels, rep, is_tsr):
+        route = 'TSR' if is_tsr else 'per-cell-line'
+        hits = []
+        for panel in panels:
+            key = (panel, rep, route)
+            if key in self.groups:
+                self.used.add(key)
+                hits.append((panel, self.groups[key]))
+        if not hits:
+            return None
+        return {
+            'n_runs': sum(h['n_runs'] for _, h in hits),
+            'n_cell_lines': max((h['n_cell_lines'] or 0) for _, h in hits) or None,
+            'latest': max(h['latest'] for _, h in hits),
+            'run_ids': [h['run_id'] for _, h in hits],
+            'panels': [p for p, _ in hits],
+            'ks': '0-based' if any(h['ks'] == '0-based' for _, h in hits) else '1-based',
+        }
+
+    def unaccounted(self):
+        return sorted(set(self.groups) - self.used)
+
+
+def _raw_summary(raw):
+    lines = (f'{raw["n_cell_lines"]} cell lines'
+             if raw['n_cell_lines'] else f'{raw["n_runs"]} run'
+             + ('s' if raw['n_runs'] != 1 else ''))
+    return f'{lines}, latest {raw["latest"]:%Y-%m-%d}'
+
+
 def build_matrix():
-    s7, tcga_pd, s3_pd, cs_pd, cs_log, gs = load_all_sources()
+    src = load_sources()
+    s7, s7d = src['s7'], src['s7d']
+    raw_idx = RawIndex(src['inv'])
+    cs_log = src['cs_log']
 
-    # Pre-index TCGA per-drug counts: (cancer, config, collapse) -> n_unique_drugs
-    tcga_counts = tcga_pd.groupby(['cancer', 'config', 'collapse'])['pert_iname'].nunique().to_dict()
+    # Unique drugs of the collapsed TSR signature, read from the per-drug tables.
+    tsr_sizes = {n for (_, _, coll), n in src['tcga_counts'].items() if coll == 'TSR'}
+    assert len(tsr_sizes) == 1, f'inconsistent TSR ranking sizes: {sorted(tsr_sizes)}'
+    tsr_n_drugs = tsr_sizes.pop()
 
-    # Pre-index cs_per_drug counts: (slug, config, collapse) -> n_unique_drugs
-    cs_counts = {}
-    for slug, df_c in cs_pd.items():
-        for (cfg, coll), n in df_c.groupby(['config', 'collapse'])['pert_iname'].nunique().items():
-            cs_counts[(slug, cfg, coll)] = int(n)
+    # Single-line runs of the landmark-disease panels live in the run registry only.
+    lm_runs = {}
+    for (dis, rep), g in cs_log[cs_log['disease_run_id'].str.endswith('_LM')] \
+            .groupby(['disease_run_id', 'rep']):
+        latest = g['_ts'].max()
+        lm_runs[(dis, rep)] = {
+            'n_runs': len(g), 'latest': latest,
+            'run_id': g.sort_values('_ts').iloc[-1]['cs_run_id'],
+            'drug_runs': sorted(set(g['drug_run_id'])),
+            'ks': '1-based' if latest >= KS_1BASED_FROM else '0-based',
+        }
 
-    # Pre-index raw CS log: (base_dis, rep, is_tsr) -> (n_runs, max_drugs, latest_ts, sample_run_id)
-    raw_cs_idx = {}
-    for (bdis, rep, is_tsr), g in cs_log.groupby(['base_dis', 'rep', 'is_tsr']):
-        n_runs = len(g)
-        max_d = int(pd.to_numeric(g['n_drugs_total'], errors='coerce').max() or 0)
-        latest = str(g['timestamp'].max())
-        rid = str(g.sort_values('timestamp').iloc[-1]['cs_run_id'])
-        raw_cs_idx[(bdis, rep, bool(is_tsr))] = (n_runs, max_d, latest, rid)
+    # Any registry run for a disease without its own branch (e.g. mir29_antagomir).
+    other_runs = {}
+    for (dis, rep, tsr), g in cs_log.groupby(['base_dis', 'rep', 'is_tsr']):
+        latest = g['_ts'].max()
+        lines = sorted(set(g['drug_run_id'].dropna()) - {'all'})
+        other_runs[(dis, rep, bool(tsr))] = {
+            'n_runs': len(g),
+            'n_cell_lines': len(lines) if (lines and not tsr) else None,
+            'latest': latest,
+            'run_id': g.sort_values('_ts').iloc[-1]['cs_run_id'],
+            'ks': '1-based' if latest >= KS_1BASED_FROM else '0-based',
+        }
 
     rows = []
     for rep, family, rep_desc, rep_syns in REPS:
-        summ_list = [SUMMARIES[1]] if rep == 'BinChen2017_published' else SUMMARIES
-        for summ, summ_desc, summ_syns in summ_list:
-            row_id = f'{rep}|{summ}'
-            label = 'BinChen2017 published | sRGES' if rep == 'BinChen2017_published' else f'{rep} | {summ}'
+        for summ, summ_desc, summ_syns in SUMMARIES:
             cells = {}
-
-            for dis_id, dis_short, dis_grp, is_cancer, is_lmdis, dis_desc, dis_syns in DISEASES:
-                na_reason = is_not_applicable(rep, summ, dis_id, is_cancer, is_lmdis)
-                if na_reason:
-                    cells[dis_id] = {
-                        'status': 'na',
-                        'n_ranked': None,
-                        'sub_label': '',
-                        'details': na_reason,
-                        'synonyms': list(dict.fromkeys(rep_syns + summ_syns + dis_syns)),
-                        'files': [],
-                    }
-                    continue
-
-                # ---- Case 1: TCGA Cancer (Full DEGs) ----
-                if is_cancer and not is_lmdis:
-                    s7_coll = 'sRGES_published' if rep == 'BinChen2017_published' else ('sRGES_all' if summ == 'sRGES' else summ)
-                    s7_sub = s7[(s7['panel'].str.startswith(tcga_panel_prefix(dis_id))) &
-                                (s7['config'] == rep) & (s7['collapse'] == s7_coll)]
-                    n_ranked = tcga_counts.get((dis_id, rep, s7_coll))
-
-                    # Also check TSR/mith_pw_filt/topline counts from step7 or raw CS
-                    raw_hit = raw_cs_idx.get((dis_id, rep, summ == 'TSR'))
-
-                    if len(s7_sub) > 0 or n_ranked is not None:
-                        ic50_parts = []
-                        for _, r7 in s7_sub.iterrows():
-                            p_short = r7['panel'].replace(f'{dis_id}__', '').replace('__', ' ')
-                            n_d = int(r7['n_drugs']) if pd.notna(r7['n_drugs']) else 0
-                            rho = float(r7['spearman_r']) if pd.notna(r7['spearman_r']) else None
-                            rho_s = f'ρ={rho:.2f}' if rho is not None else ''
-                            ic50_parts.append(f'{p_short}: {n_d} IC50 ({rho_s})')
-
-                        # Estimate total ranked drugs when not in tcga_wsRGES_per_drug_corrected
-                        if n_ranked is None:
-                            if rep == 'BinChen2017_published':
-                                n_ranked = 12442
-                            elif summ == 'TSR':
-                                n_ranked = 3221
-                            elif raw_hit and raw_hit[1] > 0:
-                                n_ranked = raw_hit[1]
-
-                        files = ['other_outputs/binchen2017_validation/step7_tcga_ic50_all_models.tsv']
-                        if dis_id == 'BRCA_LumA':
-                            files.append('other_outputs/binchen2017_validation/brca_lumA_wsRGES_per_drug_corrected.tsv')
-                        elif rep == 'DEG__binchen_r':
-                            files.append('other_outputs/binchen2017_validation/tcga_wsRGES_per_drug_DEG__binchen_r.tsv')
-                        elif rep != 'BinChen2017_published':
-                            files.append('other_outputs/binchen2017_validation/tcga_wsRGES_per_drug_corrected.tsv')
-                        if raw_hit:
-                            files.append(f'logs/cs_runs.tsv ({raw_hit[0]} runs, latest {raw_hit[2][:10]}, {raw_hit[3]})')
-
-                        # Compact sub-label
-                        if len(s7_sub) > 0:
-                            max_ic50 = int(s7_sub['n_drugs'].max())
-                            sub_lbl = f'{max_ic50} IC50' if len(s7_sub) == 1 else f'{int(s7_sub["n_drugs"].min())}–{max_ic50} IC50'
-                        else:
-                            sub_lbl = 'per-drug only'
-
-                        cells[dis_id] = {
-                            'status': 'done',
-                            'n_ranked': int(n_ranked) if n_ranked is not None else None,
-                            'sub_label': sub_lbl,
-                            'details': ' | '.join(ic50_parts) if ic50_parts else 'Per-drug scores computed; not in Step 7 IC50 table.',
-                            'synonyms': list(dict.fromkeys([f'{rep} | {s7_coll}', f'{dis_id} ({rep})'] + rep_syns + summ_syns)),
-                            'files': files,
-                        }
-                    elif raw_hit is not None:
-                        cells[dis_id] = {
-                            'status': 'raw',
-                            'n_ranked': raw_hit[1] if raw_hit[1] > 0 else None,
-                            'sub_label': f'raw CS ({raw_hit[0]} runs)',
-                            'details': f'Raw CS exists in logs/cs_runs.tsv ({raw_hit[0]} runs, latest {raw_hit[2][:10]}), but not collapsed/evaluated under "{summ}".',
-                            'synonyms': list(dict.fromkeys(rep_syns + summ_syns + dis_syns)),
-                            'files': [f'logs/cs_runs.tsv (latest: {raw_hit[3]})'],
-                        }
-                    else:
-                        cells[dis_id] = {
-                            'status': 'missing',
-                            'n_ranked': None,
-                            'sub_label': '',
-                            'details': f'Not run for {dis_id}.',
-                            'synonyms': list(dict.fromkeys(rep_syns + summ_syns + dis_syns)),
-                            'files': [],
-                        }
-                    continue
-
-                # ---- Case 2: TCGA Grid Search (LMdis: BRCA_LM, LIHC_LM, COAD_LM) ----
-                if is_lmdis:
-                    gs_sub = gs[(gs['disease_run_id'] == dis_id) & (gs['rep'] == rep) &
-                                (gs['LINCS_drug_collapse_method'] == summ)]
-                    if len(gs_sub) > 0:
-                        best_row = gs_sub.sort_values('r_f', ascending=False).iloc[0]
-                        n_ic50 = int(best_row['n_f']) if pd.notna(best_row['n_f']) else None
-                        best_r = float(best_row['r_f']) if pd.notna(best_row['r_f']) else None
-                        ic_modes = sorted(set(
-                            f"{r['IC50_drug_collapse_method']}/{'matched' if pd.notna(r['cell_line_IC50']) and str(r['cell_line_IC50']).strip() else 'all_lines'}"
-                            for _, r in gs_sub.iterrows()
-                        ))
-                        cells[dis_id] = {
-                            'status': 'done',
-                            'n_ranked': n_ic50,
-                            'sub_label': f'best ρ={best_r:.2f}' if best_r is not None else f'{len(gs_sub)} runs',
-                            'details': f'Grid-search IC50 correlation ({len(gs_sub)} logged runs; IC50 modes: {", ".join(ic_modes)}; best ρ={best_r:.3f}, n={n_ic50} IC50 drugs).',
-                            'synonyms': list(dict.fromkeys([f'{rep} (LMdis) | {summ}', dis_id] + rep_syns + summ_syns)),
-                            'files': [
-                                'logs/BinChen2017_chembl_validation_IC50_correlation_runs.tsv',
-                                f'cs_run_id: {best_row["cs_run_id"]}',
-                            ],
-                        }
-                    else:
-                        cells[dis_id] = {
-                            'status': 'missing',
-                            'n_ranked': None,
-                            'sub_label': '',
-                            'details': f'Not run in the post-11/05 LMdis grid search for {dis_id}.',
-                            'synonyms': list(dict.fromkeys(rep_syns + summ_syns + dis_syns)),
-                            'files': [],
-                        }
-                    continue
-
-                # ---- Case 3: Core Non-Cancer Case Studies (asthma_GSE152004, ipf, als_NYGC) ----
-                if dis_id in ('asthma_GSE152004', 'ipf', 'als_NYGC'):
-                    s3_sub = s3_pd[(s3_pd['disease'] == dis_id) &
-                                   (s3_pd['representation'] == rep) & (s3_pd['summary'] == summ)]
-                    raw_hit = raw_cs_idx.get((dis_id, rep, summ == 'TSR'))
-                    pd_n = cs_counts.get((dis_id, rep, summ))
-
-                    if len(s3_sub) > 0:
-                        fu = s3_sub[s3_sub['universe'] == 'full']
-                        sh = s3_sub[s3_sub['universe'] == 'shared']
-                        use = fu.iloc[0] if len(fu) else sh.iloc[0]
-                        n_pos = int(use['n_positives'])
-                        n_neg = int(use['n_negatives'])
-                        n_tot = pd_n if pd_n is not None else (n_pos + n_neg)
-                        au_fu = float(fu.iloc[0]['auroc']) if len(fu) else None
-                        au_sh = float(sh.iloc[0]['auroc']) if len(sh) else None
-                        n_pos_sh = int(sh.iloc[0]['n_positives']) if len(sh) else None
-                        det_parts = []
-                        if au_fu is not None:
-                            det_parts.append(f'Full universe: {n_tot:,} ranked ({n_pos} approved, {n_neg:,} clean neg), AUROC={au_fu:.3f}')
-                        if au_sh is not None:
-                            det_parts.append(f'Shared universe: 3,077 ranked ({n_pos_sh} approved), AUROC={au_sh:.3f}')
-
-                        files = [
-                            'other_outputs/validations/TCGA_IC50_valid_x_random_negatives_case_studies_test/'
-                            + ('step3_deg_per_disease_metrics.tsv' if rep.startswith('DEG') else 'step3_per_disease_metrics.tsv'),
-                        ]
-                        if pd_n is not None:
-                            files.append(f'other_outputs/case_studies/{dis_id}/{dis_id}_srges_per_drug.tsv')
-                        if raw_hit:
-                            files.append(f'logs/cs_runs.tsv ({raw_hit[0]} runs, latest {raw_hit[2][:10]})')
-
-                        cells[dis_id] = {
-                            'status': 'done',
-                            'n_ranked': int(n_tot),
-                            'sub_label': f'{n_pos} approved',
-                            'details': ' | '.join(det_parts),
-                            'synonyms': list(dict.fromkeys([f'{rep}|{summ}|none', dis_id] + rep_syns + summ_syns)),
-                            'files': files,
-                        }
-                    elif raw_hit is not None:
-                        cells[dis_id] = {
-                            'status': 'raw',
-                            'n_ranked': raw_hit[1] if raw_hit[1] > 0 else None,
-                            'sub_label': f'raw CS ({raw_hit[0]} runs)',
-                            'details': (f'Raw CS is already computed in logs/cs_runs.tsv ({raw_hit[0]} runs, latest {raw_hit[2][:10]}), '
-                                        f'but not yet collapsed/evaluated into "{summ}" for Step 3.'),
-                            'synonyms': list(dict.fromkeys([f'{dis_id}_pwfilt' if rep == 'mith_pw_filt' else dis_id] + rep_syns + summ_syns)),
-                            'files': [f'logs/cs_runs.tsv (latest: {raw_hit[3]})'],
-                        }
-                    else:
-                        cells[dis_id] = {
-                            'status': 'missing',
-                            'n_ranked': None,
-                            'sub_label': '',
-                            'details': f'Not run for {dis_id}.',
-                            'synonyms': list(dict.fromkeys(rep_syns + summ_syns + dis_syns)),
-                            'files': [],
-                        }
-                    continue
-
-                # ---- Case 4: stan_als_tdp43 (TvY & NvEV) ----
-                if dis_id == 'stan_als_tdp43':
-                    h_tvy = raw_cs_idx.get(('stan_als_tdp43_TvY', rep, summ == 'TSR'))
-                    h_nvev = raw_cs_idx.get(('stan_als_tdp43_NvEV', rep, summ == 'TSR'))
-                    if (h_tvy or h_nvev) and summ == 'TSR':
-                        n_d = max(h_tvy[1] if h_tvy else 0, h_nvev[1] if h_nvev else 0)
-                        contrasts = [c for c, h in (('TvY', h_tvy), ('NvEV', h_nvev)) if h]
-                        rids = [h[3] for h in (h_tvy, h_nvev) if h]
-                        cells[dis_id] = {
-                            'status': 'done',
-                            'n_ranked': n_d if n_d > 0 else None,
-                            'sub_label': '+'.join(contrasts),
-                            'details': f'Collapsed drug-level TSR CS logged for contrasts: {", ".join(contrasts)} ({n_d:,} drugs).',
-                            'synonyms': list(dict.fromkeys(['stan_als_tdp43_TvY', 'stan_als_tdp43_NvEV'] + rep_syns + summ_syns)),
-                            'files': ['logs/cs_runs.tsv'] + [f'cs_run_id: {r}' for r in rids],
-                        }
-                    else:
-                        cells[dis_id] = {
-                            'status': 'missing',
-                            'n_ranked': None,
-                            'sub_label': '',
-                            'details': 'Not run for stan_als_tdp43 (only drug-collapsed TSR runs exist so far).',
-                            'synonyms': list(dict.fromkeys(rep_syns + summ_syns + dis_syns)),
-                            'files': [],
-                        }
-                    continue
-
-                # ---- Case 5: mir29_antagomir ----
-                cells[dis_id] = {
-                    'status': 'missing',
-                    'n_ranked': None,
-                    'sub_label': '',
-                    'details': 'No post-11/05 CS runs yet (mouse-to-human ortholog mapping completed in other_outputs/case_studies/mir29_antagomir/).',
-                    'synonyms': list(dict.fromkeys(rep_syns + summ_syns + dis_syns)),
-                    'files': ['other_outputs/case_studies/mir29_antagomir/mir29_antagomir_mouse_to_human_mapping.tsv'],
-                }
-
+            for (dis_id, _short, _grp, is_cancer, is_lmdis, _desc, dis_syns) in DISEASES:
+                reason = not_applicable_reason(rep, summ, is_cancer, is_lmdis)
+                syns = list(dict.fromkeys(rep_syns + summ_syns + dis_syns))
+                if reason:
+                    cells[dis_id] = _cell('na', details=reason, sub_label='N/A',
+                                          synonyms=syns)
+                elif is_cancer and not is_lmdis:
+                    cells[dis_id] = _tcga_cell(dis_id, rep, summ, src, raw_idx,
+                                               tsr_n_drugs, syns)
+                elif is_lmdis:
+                    cells[dis_id] = _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns)
+                elif dis_id in CASE_STUDY_SLUGS:
+                    cells[dis_id] = _case_study_cell(dis_id, rep, summ, src, raw_idx,
+                                                     tsr_n_drugs, syns)
+                elif dis_id == 'stan_als_tdp43':
+                    cells[dis_id] = _stan_cell(rep, summ, raw_idx, tsr_n_drugs, syns)
+                else:
+                    cells[dis_id] = _registry_only_cell(dis_id, rep, summ, other_runs,
+                                                        tsr_n_drugs, syns)
             rows.append({
-                'id': row_id,
-                'label': label,
-                'rep': rep,
-                'summary': summ,
-                'family': family,
-                'rep_desc': rep_desc,
-                'summ_desc': summ_desc,
+                'id': f'{rep}|{summ}',
+                'label': f'{rep} | {summ}',
+                'rep': rep, 'summary': summ, 'family': family,
+                'rep_desc': rep_desc, 'summ_desc': summ_desc,
                 'synonyms': list(dict.fromkeys(rep_syns + summ_syns)),
                 'cells': cells,
             })
 
-    diseases_meta = [
-        {'id': d[0], 'short': d[1], 'group': d[2], 'is_cancer': d[3], 'is_lmdis': d[4],
-         'desc': d[5], 'synonyms': d[6]}
-        for d in DISEASES
-    ]
+    # Every current inventory run must be claimed by at least one cell.
+    unaccounted = raw_idx.unaccounted()
+    n_inventory_runs = int(len(src['inv']))
+    n_claimed = int(sum(raw_idx.groups[k]['n_runs'] for k in raw_idx.used))
+    assert not unaccounted, f'unaccounted inventory run groups: {unaccounted}'
+    assert n_claimed == n_inventory_runs, (
+        f'claimed {n_claimed} of {n_inventory_runs} inventory runs')
 
-    # Compute summary counters
-    counts = {'done': 0, 'raw': 0, 'missing': 0, 'na': 0}
+    counts = {s: 0 for s in STATUSES}
     for r in rows:
         for c in r['cells'].values():
             counts[c['status']] += 1
 
+    diseases_meta = _disease_meta(src)
     return {
         'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M'),
         'diseases': diseases_meta,
         'rows': rows,
         'counts': counts,
+        'reconciliation': {
+            'inventory_runs': n_inventory_runs,
+            'claimed_runs': n_claimed,
+            'unaccounted_run_groups': len(unaccounted),
+        },
     }
+
+
+def _disease_meta(src):
+    """Disease columns, with the benchmark sizes read from the positives/pool tables."""
+    pool = src['s3_pool']
+    meta = []
+    for (dis_id, short, grp, is_cancer, is_lmdis, desc, syns) in DISEASES:
+        extra = ''
+        sub = pool[pool['disease'] == dis_id]
+        if len(sub):
+            full = sub[sub['universe'] == 'full']['n_positives']
+            shared = sub[sub['universe'] == 'shared']['n_positives']
+            if len(full):
+                extra = (f' Approved-drug positives: {int(full.max())} in the full '
+                         f'ranking universe')
+                if len(shared):
+                    extra += f', {int(shared.max())} in the shared universe'
+                extra += '.'
+        elif is_cancer and not is_lmdis:
+            n_ic50 = src['s7'][src['s7']['cancer'] == dis_id]['n_drugs']
+            if len(n_ic50):
+                extra = (f' IC50-overlapping drugs per panel: '
+                         f'{int(n_ic50.min())}–{int(n_ic50.max())}.')
+        meta.append({'id': dis_id, 'short': short, 'group': grp,
+                     'is_cancer': is_cancer, 'is_lmdis': is_lmdis,
+                     'desc': desc + extra, 'synonyms': syns})
+    return meta
+
+
+def _tcga_cell(dis_id, rep, summ, src, raw_idx, tsr_n_drugs, syns):
+    """BRCA_LumA / BRCA / LIHC / COAD: per-drug tables plus the IC50 evaluation."""
+    published = rep == 'BinChen2017_published'
+    collapse = 'sRGES_published' if published else TCGA_COLLAPSE.get(summ)
+    files, notes = [], ''
+
+    if published:
+        info = src['published'].get(dis_id)
+        n_ranked = info['n'] if info else None
+        if info:
+            files.append(info['file'])
+    else:
+        n_ranked = src['tcga_counts'].get((dis_id, rep, collapse)) if collapse else None
+        source = src['tcga_source'].get((dis_id, rep, collapse)) if collapse else None
+        if source:
+            files.append(source)
+
+    ev = src['s7'][(src['s7']['cancer'] == dis_id) & (src['s7']['config'] == rep) &
+                   (src['s7']['collapse'] == collapse)] if collapse else src['s7'].iloc[:0]
+
+    raw_rep = 'DEG' if rep == 'DEG__binchen_r' else rep
+    raw = raw_idx.get([dis_id], raw_rep, summ == 'TSR') if not published else None
+    if raw:
+        files.append(f'logs/cs_runs.tsv ({_raw_summary(raw)})')
+        prefix = 'uses DEG raw CS runs; ' if rep == 'DEG__binchen_r' else ''
+        notes = f'{prefix}raw CS runs: {raw["n_runs"]} ({raw["ks"]} rank convention)'
+
+    if len(ev):
+        parts, best = [], None
+        for _, r in ev.sort_values('n_drugs', ascending=False).iterrows():
+            rho = float(r['spearman_r']) if pd.notna(r['spearman_r']) else None
+            panel = str(r['panel']).replace(f'{dis_id}__', '').replace('__', ' ')
+            parts.append(f'{panel}: {int(r["n_drugs"])} IC50 drugs'
+                         + (f', rho={rho:.3f}' if rho is not None else ''))
+            if best is None and rho is not None:
+                best = (rho, int(r['n_drugs']))
+        files.append('other_outputs/binchen2017_validation/step7_tcga_ic50_all_models.tsv')
+        n_eval = int(ev['n_drugs'].max())
+        return _cell(
+            'eval', n_ranked=n_ranked, n_evaluated=n_eval,
+            n_positives_or_ic50=n_eval, metric_name='spearman_r_vs_IC50',
+            metric_value=best[0] if best else None,
+            n_raw_cs_runs=raw['n_runs'] if raw else 0,
+            n_cell_lines=raw['n_cell_lines'] if raw else None,
+            ks_convention=raw['ks'] if raw else '',
+            sub_label=f'{n_eval} IC50',
+            details='IC50 correlation — ' + ' | '.join(parts),
+            synonyms=syns + [f'{rep} | {collapse}'], files=files, notes=notes)
+
+    if n_ranked is not None:
+        return _cell(
+            'run_only', n_ranked=n_ranked,
+            n_raw_cs_runs=raw['n_runs'] if raw else 0,
+            n_cell_lines=raw['n_cell_lines'] if raw else None,
+            ks_convention=raw['ks'] if raw else '',
+            sub_label='ranked only',
+            details=(f'Per-drug scores computed for {_fmt(n_ranked)} drugs; no IC50 '
+                     f'correlation computed for this model on {dis_id}.'),
+            synonyms=syns, files=files, notes=notes)
+
+    if summ == 'TSR' and raw:
+        return _cell('run_only', n_ranked=tsr_n_drugs, n_raw_cs_runs=raw['n_runs'],
+                     ks_convention=raw['ks'], sub_label='ranked only',
+                     details=(f'Consensus-profile CS computed (3 timepoint profiles per '
+                              f'compound, {_fmt(tsr_n_drugs)} unique drugs); not evaluated '
+                              f'against IC50 for {dis_id}.'),
+                     synonyms=syns, files=files, notes=notes)
+
+    if raw:
+        return _cell('raw_cs', n_raw_cs_runs=raw['n_runs'],
+                     n_cell_lines=raw['n_cell_lines'], ks_convention=raw['ks'],
+                     sub_label=f'{raw["n_cell_lines"] or raw["n_runs"]} lines',
+                     details=(f'Raw Connectivity Score runs exist ({_raw_summary(raw)}); '
+                              f'they are not yet collapsed into per-drug "{summ}" scores.'),
+                     synonyms=syns, files=files, notes=notes)
+
+    return _cell('not_run', sub_label='', details=f'Not run for {dis_id}.',
+                 synonyms=syns)
+
+
+def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
+    """BRCA_LM / LIHC_LM / COAD_LM: landmark disease signature before propagation."""
+    cancer = dis_id[:-3]
+    config = f'{rep}_LMdisease'
+    collapse = TCGA_COLLAPSE.get(summ)
+    n_ranked = src['tcga_counts'].get((cancer, config, collapse)) if collapse else None
+
+    files = []
+    if n_ranked is not None:
+        files.append(src['tcga_source'][(cancer, config, collapse)])
+
+    s7 = src['s7']
+    s7d = src['s7d']
+    ev_s7 = s7[(s7['cancer'] == cancer) & (s7['config'] == config) &
+               (s7['collapse'] == collapse)] if collapse else s7.iloc[:0]
+    ev_s7d = s7d[(s7d['cancer'] == cancer) & (s7d['config'] == config) &
+                 (s7d['collapse'] == collapse)] if collapse else s7d.iloc[:0]
+    if len(ev_s7) and len(ev_s7d):
+        ev = pd.concat([ev_s7, ev_s7d], ignore_index=True).drop_duplicates(
+            subset=['cancer', 'panel', 'config', 'collapse'], keep='first')
+        ev_files = ['other_outputs/binchen2017_validation/step7_tcga_ic50_all_models.tsv',
+                    'other_outputs/binchen2017_validation/step7d_ic50_by_cytotoxic_class.tsv']
+    elif len(ev_s7):
+        ev = ev_s7
+        ev_files = ['other_outputs/binchen2017_validation/step7_tcga_ic50_all_models.tsv']
+    else:
+        ev = ev_s7d
+        ev_files = ['other_outputs/binchen2017_validation/step7d_ic50_by_cytotoxic_class.tsv']
+
+    # Check whether per-drug scores were recomputed under the 1-based rank convention.
+    chk = src['lmdis_checks']
+    recomputed_1based = bool(len(chk[(chk['cancer'] == cancer) &
+                                     (chk['config'] == config) &
+                                     (chk['written'] == True)]))
+
+    # The landmark-disease runs are single matched-cell-line runs, so they can only
+    # support the matched-line summarizations.
+    raw = lm_runs.get((dis_id, rep)) if summ in ('srges', 'best') else None
+    n_lines = len(raw['drug_runs']) if raw else None
+    eff_ks = '1-based' if (recomputed_1based and n_ranked is not None) else (
+        raw['ks'] if raw else '')
+    notes = ''
+    if raw:
+        notes = (f'raw CS on disk: {raw["n_runs"]} run on {", ".join(raw["drug_runs"])} '
+                 f'({raw["ks"]} rank convention)')
+        if recomputed_1based and n_ranked is not None:
+            notes += '; per-drug scores and evaluation recomputed under 1-based rank convention'
+        files.append(f'logs/cs_runs.tsv ({raw["n_runs"]} runs, '
+                     f'latest {raw["latest"]:%Y-%m-%d}, {raw["run_id"]})')
+
+    if len(ev):
+        parts, best = [], None
+        for _, r in ev.sort_values('n_drugs', ascending=False).iterrows():
+            rho = float(r['spearman_r']) if pd.notna(r['spearman_r']) else None
+            panel = str(r['panel']).replace(f'{cancer}__', '').replace('__', ' ')
+            parts.append(f'{panel}: {int(r["n_drugs"])} IC50 drugs'
+                         + (f', rho={rho:.3f}' if rho is not None else ''))
+            if best is None and rho is not None:
+                best = rho
+        files.extend(ev_files)
+        files.append('other_outputs/binchen2017_validation/step7e_lmdis_checks.tsv')
+        n_eval = int(ev['n_drugs'].max())
+        return _cell('eval', n_ranked=n_ranked, n_evaluated=n_eval,
+                     n_positives_or_ic50=n_eval, metric_name='spearman_r_vs_IC50',
+                     metric_value=best, n_raw_cs_runs=raw['n_runs'] if raw else 0,
+                     n_cell_lines=n_lines, ks_convention=eff_ks,
+                     sub_label=f'{n_eval} IC50',
+                     details='IC50 correlation — ' + ' | '.join(parts),
+                     synonyms=syns + [config], files=files, notes=notes)
+
+    if n_ranked is not None:
+        return _cell('run_only', n_ranked=n_ranked,
+                     n_raw_cs_runs=raw['n_runs'] if raw else 0,
+                     n_cell_lines=n_lines, ks_convention=eff_ks,
+                     sub_label='ranked only',
+                     details=(f'Per-drug scores computed for {_fmt(n_ranked)} drugs; '
+                              f'no IC50 correlation computed for this model.'),
+                     synonyms=syns + [config], files=files, notes=notes)
+
+    if raw:
+        return _cell('raw_cs', n_raw_cs_runs=raw['n_runs'], n_cell_lines=n_lines,
+                     ks_convention=raw['ks'],
+                     sub_label=f'{n_lines or raw["n_runs"]} line'
+                               + ('s' if (n_lines or raw['n_runs']) != 1 else ''),
+                     details=(f'Raw Connectivity Score runs exist ({raw["n_runs"]} runs, '
+                              f'latest {raw["latest"]:%Y-%m-%d}); not collapsed into '
+                              f'per-drug "{summ}" scores.'),
+                     synonyms=syns + [config], files=files, notes=notes)
+
+    return _cell('not_run', details=f'Not run for {dis_id}.', synonyms=syns + [config])
+
+
+def _case_study_cell(dis_id, rep, summ, src, raw_idx, tsr_n_drugs, syns):
+    """asthma_GSE152004 / ipf / als_NYGC: approved-drug benchmark."""
+    m = src['s3_metrics']
+    ev = m[(m['disease'] == dis_id) & (m['representation'] == rep) &
+           (m['summary'] == summ)]
+    pool = src['s3_pool']
+    pl = pool[(pool['disease'] == dis_id) & (pool['representation'] == rep) &
+              (pool['summary'] == summ)]
+
+    n_ranked = src['cs_counts'].get((dis_id, rep, summ))
+    files = []
+    if n_ranked is not None:
+        files.append(src['cs_files'][(dis_id, rep, summ)])
+    elif len(pl):
+        full = pl[pl['universe'] == 'full']
+        if len(full):
+            n_ranked = int(full['n_drugs_ranked'].max())
+
+    raw_rep = 'DEG' if rep == 'DEG__binchen_r' else rep
+    raw = raw_idx.get([dis_id], raw_rep, summ == 'TSR')
+    prefix = 'uses DEG raw CS runs; ' if rep == 'DEG__binchen_r' else ''
+    notes = f'{prefix}raw CS runs: {raw["n_runs"]} ({raw["ks"]} rank convention)' if raw else ''
+    if raw:
+        files.append(f'logs/cs_runs.tsv ({_raw_summary(raw)})')
+
+    if len(ev):
+        step3_file = ('step3_deg_per_disease_metrics.tsv' if rep.startswith('DEG')
+                      else 'step3_per_disease_metrics.tsv')
+        files.append(f'other_outputs/validations/{SLUG}/{step3_file}')
+        files.append(f'other_outputs/validations/{SLUG}/'
+                     + step3_file.replace('per_disease_metrics', 'positives_and_pool'))
+        parts, metric, n_pos_full, n_eval = [], None, None, None
+        for universe in ('full', 'shared'):
+            e = ev[ev['universe'] == universe]
+            if not len(e):
+                continue
+            e0 = e.iloc[0]
+            p = pl[pl['universe'] == universe]
+            n_u = int(p['n_drugs_ranked'].max()) if len(p) else (
+                int(e0['n_positives']) + int(e0['n_negatives']))
+            parts.append(f'{universe} universe: {n_u:,} ranked, '
+                         f'{int(e0["n_positives"])} approved, '
+                         f'{int(e0["n_negatives"]):,} clean negatives, '
+                         f'AUROC={float(e0["auroc"]):.3f}')
+            if universe == 'full' or metric is None:
+                metric = float(e0['auroc'])
+                n_pos_full = int(e0['n_positives'])
+                n_eval = int(e0['n_positives']) + int(e0['n_negatives'])
+        return _cell('eval', n_ranked=n_ranked, n_evaluated=n_eval,
+                     n_positives_or_ic50=n_pos_full,
+                     metric_name='auroc_vs_approved_drugs', metric_value=metric,
+                     n_raw_cs_runs=raw['n_runs'] if raw else 0,
+                     n_cell_lines=raw['n_cell_lines'] if raw else None,
+                     ks_convention=raw['ks'] if raw else '',
+                     sub_label=f'{n_pos_full} approved' if n_pos_full else 'evaluated',
+                     details=' | '.join(parts), synonyms=syns, files=files, notes=notes)
+
+    if n_ranked is not None:
+        return _cell('run_only', n_ranked=n_ranked,
+                     n_raw_cs_runs=raw['n_runs'] if raw else 0,
+                     n_cell_lines=raw['n_cell_lines'] if raw else None,
+                     ks_convention=raw['ks'] if raw else '',
+                     sub_label='ranked only',
+                     details=(f'Per-drug scores computed for {_fmt(n_ranked)} drugs; '
+                              f'not evaluated against the approved-drug benchmark.'),
+                     synonyms=syns, files=files, notes=notes)
+
+    if summ == 'TSR' and raw:
+        # Consensus-profile CS scores 3 timepoint signatures per compound (collapsed
+        # by timepoint minimum to one score per drug, without a per-cell-line sRGES step).
+        return _cell('run_only', n_ranked=tsr_n_drugs, n_raw_cs_runs=raw['n_runs'],
+                     ks_convention=raw['ks'], sub_label='ranked only',
+                     details=(f'Consensus-profile Connectivity Score computed (3 timepoint '
+                              f'profiles per compound, {_fmt(tsr_n_drugs)} unique drugs); '
+                              f'not evaluated against the approved-drug benchmark.'),
+                     synonyms=syns, files=files, notes=notes)
+
+    if raw:
+        return _cell('raw_cs', n_raw_cs_runs=raw['n_runs'],
+                     n_cell_lines=raw['n_cell_lines'], ks_convention=raw['ks'],
+                     sub_label=f'{raw["n_cell_lines"] or raw["n_runs"]} lines',
+                     details=(f'Raw Connectivity Score runs exist ({_raw_summary(raw)}); '
+                              f'they are not yet collapsed into per-drug "{summ}" scores.'),
+                     synonyms=syns, files=files, notes=notes)
+
+    return _cell('not_run', details=f'Not run for {dis_id}.', synonyms=syns)
+
+
+def _stan_cell(rep, summ, raw_idx, tsr_n_drugs, syns):
+    """iPSC TDP-43 ALS: consensus-profile runs on two contrasts, no benchmark yet."""
+    panels = ['stan_als_tdp43_TvY', 'stan_als_tdp43_NvEV']
+    raw_rep = 'DEG' if rep == 'DEG__binchen_r' else rep
+    raw = raw_idx.get(panels, raw_rep, summ == 'TSR')
+    if raw is None:
+        return _cell('not_run', details='Not run for stan_als_tdp43.', synonyms=syns)
+    contrasts = [p.replace('stan_als_tdp43_', '') for p in raw['panels']]
+    notes = f'raw CS runs: {raw["n_runs"]} ({raw["ks"]} rank convention)'
+    if raw['ks'] != '1-based':
+        notes += '; computed before the current rank convention, pending recompute'
+    if summ == 'TSR':
+        return _cell('run_only', n_ranked=tsr_n_drugs, n_raw_cs_runs=raw['n_runs'],
+                     ks_convention=raw['ks'],
+                     sub_label='+'.join(contrasts),
+                     details=(f'Consensus-profile Connectivity Score computed (3 timepoint '
+                              f'profiles per compound, {_fmt(tsr_n_drugs)} unique drugs) '
+                              f'on contrasts {", ".join(contrasts)} (latest '
+                              f'{raw["latest"]:%Y-%m-%d}, {raw["ks"]} rank convention); '
+                              f'no drug benchmark defined for this case study yet.'),
+                     synonyms=syns, notes=notes,
+                     files=['logs/cs_runs.tsv', 'other_outputs/cs_runs_inventory.tsv']
+                           + [f'cs_run_id: {r}' for r in raw['run_ids']])
+    return _cell('raw_cs', n_raw_cs_runs=raw['n_runs'],
+                 n_cell_lines=raw['n_cell_lines'], ks_convention=raw['ks'],
+                 sub_label=f'{raw["n_cell_lines"] or raw["n_runs"]} runs',
+                 details=(f'Raw Connectivity Score runs exist on contrasts '
+                          f'{", ".join(contrasts)}; not collapsed into per-drug '
+                          f'"{summ}" scores.'),
+                 synonyms=syns, notes=notes, files=['logs/cs_runs.tsv'])
+
+
+def _registry_only_cell(dis_id, rep, summ, other_runs, tsr_n_drugs, syns):
+    """A disease with no per-drug or benchmark table yet: resolved from the registry."""
+    raw_rep = 'DEG' if rep == 'DEG__binchen_r' else rep
+    hit = other_runs.get((dis_id, raw_rep, summ == 'TSR'))
+    if hit is None:
+        return _cell('not_run',
+                     details=f'No Connectivity Score runs recorded for {dis_id}.',
+                     synonyms=syns)
+    prefix = 'uses DEG raw CS runs; ' if rep == 'DEG__binchen_r' else ''
+    notes = f'{prefix}raw CS runs: {hit["n_runs"]} ({hit["ks"]} rank convention)'
+    if summ == 'TSR':
+        return _cell('run_only', n_ranked=tsr_n_drugs, n_raw_cs_runs=hit['n_runs'],
+                     ks_convention=hit['ks'], sub_label='ranked only',
+                     details=(f'Consensus-profile Connectivity Score recorded for {dis_id} '
+                              f'({_fmt(tsr_n_drugs)} unique drugs, latest '
+                              f'{hit["latest"]:%Y-%m-%d}); not evaluated yet.'),
+                     synonyms=syns, notes=notes,
+                     files=['logs/cs_runs.tsv', f'cs_run_id: {hit["run_id"]}'])
+    n_lines = hit['n_cell_lines']
+    return _cell('raw_cs', n_raw_cs_runs=hit['n_runs'], n_cell_lines=n_lines,
+                 ks_convention=hit['ks'],
+                 sub_label=f'{n_lines} lines' if n_lines else f'{hit["n_runs"]} runs',
+                 details=(f'Raw Connectivity Score runs recorded for {dis_id} '
+                          f'({hit["n_runs"]} runs, latest {hit["latest"]:%Y-%m-%d}); '
+                          f'not collapsed into per-drug "{summ}" scores.'),
+                 synonyms=syns, notes=notes,
+                 files=['logs/cs_runs.tsv', f'cs_run_id: {hit["run_id"]}'])
+
+
+# ---------------------------------------------------------------------------
+# Outputs
+# ---------------------------------------------------------------------------
+
+TSV_COLUMNS = ['model_id', 'representation', 'summarization', 'disease', 'status',
+               'is_run', 'is_evaluated', 'n_drugs_ranked', 'n_drugs_evaluated',
+               'n_positives_or_ic50', 'metric_name', 'metric_value', 'n_raw_cs_runs',
+               'n_cell_lines', 'ks_convention', 'synonyms', 'source_files', 'notes']
+
+
+def to_table(data):
+    records = []
+    for r in data['rows']:
+        for d in data['diseases']:
+            c = r['cells'][d['id']]
+            records.append({
+                'model_id': r['id'], 'representation': r['rep'],
+                'summarization': r['summary'], 'disease': d['id'],
+                'status': c['status'],
+                'is_run': c['status'] in ('eval', 'run_only'),
+                'is_evaluated': c['status'] == 'eval',
+                'n_drugs_ranked': c['n_ranked'],
+                'n_drugs_evaluated': c['n_evaluated'],
+                'n_positives_or_ic50': c['n_positives_or_ic50'],
+                'metric_name': c['metric_name'],
+                'metric_value': c['metric_value'],
+                'n_raw_cs_runs': c['n_raw_cs_runs'],
+                'n_cell_lines': c['n_cell_lines'],
+                'ks_convention': c['ks_convention'],
+                'synonyms': ';'.join(c['synonyms']),
+                'source_files': ';'.join(c['files']),
+                'notes': c['notes'],
+            })
+    return pd.DataFrame(records, columns=TSV_COLUMNS)
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -519,232 +1009,165 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>NetCoS — Master Model × Disease Coverage Matrix</title>
+<title>NetCoS — model x disease coverage matrix</title>
 <style>
   :root {
-    --navy: #142238;
-    --blue: #1f4e9c;
-    --bg: #f6f8fb;
-    --card: #ffffff;
-    --border: #d8e0eb;
-    --text: #1b2430;
-    --muted: #5a677a;
-    --ok-bg: #e7f6ee;
-    --ok-fg: #126b46;
-    --ok-bd: #b7e4cc;
-    --raw-bg: #fef5e1;
-    --raw-fg: #9a5b00;
-    --raw-bd: #f5d896;
-    --no-bg: #fdeeee;
-    --no-fg: #b42318;
-    --no-bd: #f6c8c6;
-    --na-bg: #f2f4f7;
-    --na-fg: #8c96a6;
+    --navy: #142238; --blue: #1f4e9c; --bg: #f6f8fb; --card: #ffffff;
+    --border: #d8e0eb; --text: #1b2430; --muted: #5a677a;
+    --ev-bg: #e7f6ee; --ev-fg: #126b46; --ev-bd: #b7e4cc;
+    --ro-bg: #e8f0fd; --ro-fg: #1f4e9c; --ro-bd: #bcd3f6;
+    --raw-bg: #fef5e1; --raw-fg: #9a5b00; --raw-bd: #f5d896;
+    --no-bg: #fdeeee; --no-fg: #b42318; --no-bd: #f6c8c6;
+    --na-bg: #f2f4f7; --na-fg: #8c96a6;
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 18px 22px 44px;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    background: var(--bg); color: var(--text);
-  }
-  header {
-    background: var(--navy); color: #fff;
-    padding: 16px 22px; border-radius: 10px;
-    margin-bottom: 14px;
-    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-  }
+  body { margin: 0; padding: 18px 22px 44px; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  header { background: var(--navy); color: #fff; padding: 16px 22px; border-radius: 10px;
+    margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 12px; }
   header h1 { margin: 0; font-size: 20px; font-weight: 700; }
   header p { margin: 4px 0 0; font-size: 12.5px; color: #c7d6ec; }
   .stats { display: flex; gap: 8px; flex-wrap: wrap; }
-  .pill {
-    padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
-    background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.2);
-  }
-  .pill.ok { background: #166534; }
-  .pill.raw { background: #92400e; }
-  .pill.no { background: #991b1b; }
-
-  .controls {
-    background: var(--card); border: 1px solid var(--border); border-radius: 9px;
-    padding: 11px 14px; margin-bottom: 14px;
-    display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
-  }
-  .controls label { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-  select, input[type="text"] {
-    padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
-    font-size: 12.5px; color: var(--text); background: #fff;
-  }
-  .legend {
-    margin-left: auto; display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; align-items: center;
-  }
+  .pill { padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.2); }
+  .pill.ev { background: #166534; } .pill.ro { background: #1e3a8a; }
+  .pill.raw { background: #92400e; } .pill.no { background: #991b1b; }
+  .controls { background: var(--card); border: 1px solid var(--border); border-radius: 9px;
+    padding: 11px 14px; margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .controls label { font-size: 12px; font-weight: 600; color: var(--muted);
+    display: flex; align-items: center; gap: 6px; }
+  select, input[type="text"] { padding: 5px 8px; border: 1px solid var(--border);
+    border-radius: 6px; font-size: 12.5px; color: var(--text); background: #fff; }
+  .legend { margin-left: auto; display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; align-items: center; }
   .lg-item { display: inline-flex; align-items: center; gap: 5px; }
-  .lg-dot {
-    width: 18px; height: 18px; border-radius: 4px; display: inline-flex;
-    align-items: center; justify-content: center; font-weight: 700; font-size: 11px;
-  }
-
-  .table-wrap {
-    background: var(--card); border: 1px solid var(--border); border-radius: 9px;
-    overflow: auto; max-height: calc(100vh - 200px);
-    box-shadow: 0 2px 8px rgba(20,34,56,0.05);
-  }
+  .lg-dot { width: 18px; height: 18px; border-radius: 4px; display: inline-flex;
+    align-items: center; justify-content: center; font-weight: 700; font-size: 11px; }
+  .table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 9px;
+    overflow: auto; max-height: calc(100vh - 200px); box-shadow: 0 2px 8px rgba(20,34,56,0.05); }
   table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; }
-  thead th {
-    position: sticky; top: 0; z-index: 5;
-    background: #eef3fa; color: var(--navy); font-weight: 700;
-    border-bottom: 1px solid var(--border); border-right: 1px solid #e3e8f0;
-    padding: 7px 6px; text-align: center; white-space: nowrap;
-  }
-  thead tr.grp-row th {
-    top: 0; background: var(--navy); color: #fff; font-size: 11px;
-    letter-spacing: 0.3px; padding: 5px 6px; border-right: 1px solid #2c4166;
-  }
+  thead th { position: sticky; top: 0; z-index: 5; background: #eef3fa; color: var(--navy);
+    font-weight: 700; border-bottom: 1px solid var(--border); border-right: 1px solid #e3e8f0;
+    padding: 7px 6px; text-align: center; white-space: nowrap; }
+  thead tr.grp-row th { top: 0; background: var(--navy); color: #fff; font-size: 11px;
+    letter-spacing: 0.3px; padding: 5px 6px; border-right: 1px solid #2c4166; }
   thead tr.col-row th { top: 26px; cursor: pointer; }
   thead tr.col-row th:hover { background: #dce7f7; }
-  th.sticky-col, td.sticky-col {
-    position: sticky; left: 0; z-index: 4;
-    text-align: left; min-width: 245px; max-width: 280px;
-    background: #fff; border-right: 2px solid #cbd5e1;
-  }
+  th.sticky-col, td.sticky-col { position: sticky; left: 0; z-index: 4; text-align: left;
+    min-width: 255px; max-width: 290px; background: #fff; border-right: 2px solid #cbd5e1; }
   thead tr.grp-row th.sticky-col { z-index: 7; background: var(--navy); }
   thead tr.col-row th.sticky-col { z-index: 7; background: #eef3fa; }
-
   tbody tr:hover td.sticky-col { background: #f1f6fd; }
   td.sticky-col { padding: 6px 10px; font-weight: 600; cursor: help; }
-  .fam-badge {
-    display: inline-block; font-size: 9.5px; font-weight: 700; padding: 1px 5px;
-    border-radius: 4px; margin-right: 6px; vertical-align: middle;
-  }
+  .fam-badge { display: inline-block; font-size: 9.5px; font-weight: 700; padding: 1px 5px;
+    border-radius: 4px; margin-right: 6px; vertical-align: middle; }
   .fam-MITHrIL { background: #e6effc; color: #1f4e9c; }
   .fam-DEG { background: #fdecec; color: #b03a2e; }
   .fam-REF { background: #e8f5e9; color: #1b5e20; }
-
-  td.cell {
-    text-align: center; padding: 5px 5px; border-bottom: 1px solid #edf1f7;
-    border-right: 1px solid #edf1f7; min-width: 88px; cursor: pointer;
-    transition: filter 0.1s;
-  }
+  td.cell { text-align: center; padding: 5px 5px; border-bottom: 1px solid #edf1f7;
+    border-right: 1px solid #edf1f7; min-width: 88px; cursor: pointer; transition: filter 0.1s; }
   td.cell:hover { filter: brightness(0.95); outline: 2px solid var(--blue); outline-offset: -2px; }
-  td.st-done { background: var(--ok-bg); color: var(--ok-fg); }
-  td.st-raw  { background: var(--raw-bg); color: var(--raw-fg); }
-  td.st-missing { background: var(--no-bg); color: var(--no-fg); }
-  td.st-na   { background: var(--na-bg); color: var(--na-fg); }
-
+  td.st-eval { background: var(--ev-bg); color: var(--ev-fg); }
+  td.st-run_only { background: var(--ro-bg); color: var(--ro-fg); }
+  td.st-raw_cs { background: var(--raw-bg); color: var(--raw-fg); }
+  td.st-not_run { background: var(--no-bg); color: var(--no-fg); }
+  td.st-na { background: var(--na-bg); color: var(--na-fg); }
   .c-main { font-weight: 700; font-size: 12px; line-height: 1.15; }
-  .c-sub  { font-size: 10px; opacity: 0.88; margin-top: 2px; white-space: nowrap; }
+  .c-sub { font-size: 10px; opacity: 0.88; margin-top: 2px; white-space: nowrap; }
   tr.rep-sep td { border-top: 2px solid #cbd5e1; }
-
-  /* Floating rich tooltip */
-  #tooltip {
-    position: fixed; display: none; z-index: 9999; pointer-events: none;
-    max-width: 440px; background: #142238; color: #f8fafc;
-    border: 1px solid #334e78; border-radius: 8px; padding: 10px 13px;
-    box-shadow: 0 10px 28px rgba(10,20,38,0.35);
-    font-size: 12px; line-height: 1.45;
-  }
+  #tooltip { position: fixed; display: none; z-index: 9999; pointer-events: none;
+    max-width: 460px; background: #142238; color: #f8fafc; border: 1px solid #334e78;
+    border-radius: 8px; padding: 10px 13px; box-shadow: 0 10px 28px rgba(10,20,38,0.35);
+    font-size: 12px; line-height: 1.45; }
   #tooltip .tt-title { font-weight: 700; font-size: 13px; color: #93c5fd; margin-bottom: 5px; }
   #tooltip .tt-sec { margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(255,255,255,0.14); }
-  #tooltip .tt-lbl { font-weight: 700; color: #cbd5e1; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; }
-  #tooltip code { background: rgba(255,255,255,0.12); padding: 1px 4px; border-radius: 3px; font-size: 11px; color: #fef08a; word-break: break-all; }
+  #tooltip .tt-lbl { font-weight: 700; color: #cbd5e1; font-size: 11px;
+    text-transform: uppercase; letter-spacing: 0.3px; }
+  #tooltip code { background: rgba(255,255,255,0.12); padding: 1px 4px; border-radius: 3px;
+    font-size: 11px; color: #fef08a; word-break: break-all; }
 </style>
 </head>
 <body>
 <header>
   <div>
-    <h1>NetCoS — Master Model × Disease Coverage Matrix</h1>
+    <h1>NetCoS — model x disease coverage matrix</h1>
     <p id="subtitle"></p>
   </div>
   <div class="stats" id="stats"></div>
 </header>
 
 <div class="controls">
-  <label>Family:
-    <select id="f-family">
-      <option value="ALL">All (64 models)</option>
-      <option value="MITHrIL">MITHrIL only</option>
-      <option value="DEG">DEG only</option>
-      <option value="REF">Reference (Bin Chen)</option>
-    </select>
-  </label>
-  <label>Representation:
-    <select id="f-rep"><option value="ALL">All</option></select>
-  </label>
-  <label>Summary:
-    <select id="f-summ"><option value="ALL">All</option></select>
-  </label>
+  <label>Family: <select id="f-family"><option value="ALL"></option></select></label>
+  <label>Representation: <select id="f-rep"><option value="ALL">All</option></select></label>
+  <label>Summarization: <select id="f-summ"><option value="ALL">All</option></select></label>
   <label>Row filter:
     <select id="f-mode">
-      <option value="ALL">Show all 64 combinations</option>
-      <option value="HAS_DONE">At least 1 green ✓</option>
-      <option value="HAS_GAP">Has gaps (✗ or ◐)</option>
+      <option value="ALL"></option>
+      <option value="HAS_EVAL">At least one evaluated</option>
+      <option value="HAS_GAP">Has gaps (not run or raw CS only)</option>
       <option value="ONLY_UNRUN">Never run anywhere</option>
     </select>
   </label>
-  <label>Search:
-    <input type="text" id="f-search" placeholder="e.g. mith_pw_filt, TSR, best..." />
-  </label>
+  <label>Search: <input type="text" id="f-search" placeholder="e.g. mith_pw_filt, TSR, best" /></label>
   <div class="legend">
-    <span class="lg-item"><span class="lg-dot" style="background:var(--ok-bg);color:var(--ok-fg);border:1px solid var(--ok-bd)">✓</span> Run &amp; evaluated</span>
-    <span class="lg-item"><span class="lg-dot" style="background:var(--raw-bg);color:var(--raw-fg);border:1px solid var(--raw-bd)">◐</span> Raw CS only</span>
-    <span class="lg-item"><span class="lg-dot" style="background:var(--no-bg);color:var(--no-fg);border:1px solid var(--no-bd)">✗</span> Not run</span>
-    <span class="lg-item"><span class="lg-dot" style="background:var(--na-bg);color:var(--na-fg)">—</span> N/A</span>
+    <span class="lg-item"><span class="lg-dot" style="background:var(--ev-bg);color:var(--ev-fg);border:1px solid var(--ev-bd)">&#10003;</span> Evaluated</span>
+    <span class="lg-item"><span class="lg-dot" style="background:var(--ro-bg);color:var(--ro-fg);border:1px solid var(--ro-bd)">&#9679;</span> Ranked only</span>
+    <span class="lg-item"><span class="lg-dot" style="background:var(--raw-bg);color:var(--raw-fg);border:1px solid var(--raw-bd)">&#9680;</span> Raw CS only</span>
+    <span class="lg-item"><span class="lg-dot" style="background:var(--no-bg);color:var(--no-fg);border:1px solid var(--no-bd)">&#10007;</span> Not run</span>
+    <span class="lg-item"><span class="lg-dot" style="background:var(--na-bg);color:var(--na-fg)">&mdash;</span> Not applicable</span>
   </div>
 </div>
 
-<div class="table-wrap">
-  <table id="matrix"></table>
-</div>
+<div class="table-wrap"><table id="matrix"></table></div>
 <div id="tooltip"></div>
 
 <script>
 const DATA = __DATA_JSON__;
 
 document.getElementById('subtitle').textContent =
-  `Auto-generated ${DATA.generated_at} from live NetCoS tables & logs • Hover any row or cell for full description, synonyms & file paths • Click a disease header to sort run-first`;
+  `Generated ${DATA.generated_at} from the live tables and registries • ${DATA.rows.length} models × ${DATA.diseases.length} diseases • hover a row or cell for definitions, counts and file paths`;
 
-const statsEl = document.getElementById('stats');
-statsEl.innerHTML = `
-  <span class="pill ok">✓ Run: ${DATA.counts.done}</span>
-  <span class="pill raw">◐ Raw CS only: ${DATA.counts.raw}</span>
-  <span class="pill no">✗ Not run: ${DATA.counts.missing}</span>
-  <span class="pill">— N/A: ${DATA.counts.na}</span>
+document.getElementById('stats').innerHTML = `
+  <span class="pill ev">&#10003; Evaluated: ${DATA.counts.eval}</span>
+  <span class="pill ro">&#9679; Ranked only: ${DATA.counts.run_only}</span>
+  <span class="pill raw">&#9680; Raw CS only: ${DATA.counts.raw_cs}</span>
+  <span class="pill no">&#10007; Not run: ${DATA.counts.not_run}</span>
+  <span class="pill">&mdash; Not applicable: ${DATA.counts.na}</span>
 `;
 
-// Populate dropdowns
+const families = [...new Set(DATA.rows.map(r => r.family))];
 const reps = [...new Set(DATA.rows.map(r => r.rep))];
 const summs = [...new Set(DATA.rows.map(r => r.summary))];
-reps.forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v; document.getElementById('f-rep').appendChild(o); });
-summs.forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v; document.getElementById('f-summ').appendChild(o); });
+document.querySelector('#f-family option').textContent = `All (${DATA.rows.length} models)`;
+document.querySelector('#f-mode option').textContent = `Show all ${DATA.rows.length} models`;
+families.forEach(v => { const o = document.createElement('option'); o.value = v;
+  o.textContent = v + ' (' + DATA.rows.filter(r => r.family === v).length + ')';
+  document.getElementById('f-family').appendChild(o); });
+reps.forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v;
+  document.getElementById('f-rep').appendChild(o); });
+summs.forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v;
+  document.getElementById('f-summ').appendChild(o); });
 
-let sortCol = null;
-let sortDir = -1;
-
+let sortCol = null, sortDir = -1;
 const tt = document.getElementById('tooltip');
-function showTT(html, ev) {
-  tt.innerHTML = html;
-  tt.style.display = 'block';
-  moveTT(ev);
-}
+function showTT(html, ev) { tt.innerHTML = html; tt.style.display = 'block'; moveTT(ev); }
 function moveTT(ev) {
-  const pad = 14;
-  let x = ev.clientX + pad, y = ev.clientY + pad;
+  const pad = 14; let x = ev.clientX + pad, y = ev.clientY + pad;
   const r = tt.getBoundingClientRect();
   if (x + r.width > window.innerWidth - 10) x = ev.clientX - r.width - pad;
   if (y + r.height > window.innerHeight - 10) y = ev.clientY - r.height - pad;
-  tt.style.left = Math.max(8, x) + 'px';
-  tt.style.top = Math.max(8, y) + 'px';
+  tt.style.left = Math.max(8, x) + 'px'; tt.style.top = Math.max(8, y) + 'px';
 }
 function hideTT() { tt.style.display = 'none'; }
+function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function fmtNum(n) { return n == null ? '' : Number(n).toLocaleString('en-US'); }
 
-function esc(s) {
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-}
-
-function fmtNum(n) {
-  return n == null ? '' : Number(n).toLocaleString('en-US');
-}
-
-const statusRank = { done: 3, raw: 2, missing: 1, na: 0 };
+const statusRank = { eval: 4, run_only: 3, raw_cs: 2, not_run: 1, na: 0 };
+const glyph = { eval: '✓', run_only: '●', raw_cs: '◐', not_run: '✗', na: '—' };
+const stLabel = { eval: '✓ Rankings and benchmark metric computed',
+  run_only: '● Per-drug rankings computed, not yet evaluated',
+  raw_cs: '◐ Raw CS runs only, not collapsed to per-drug scores',
+  not_run: '✗ Not run', na: '— Not applicable' };
 
 function render() {
   const fam = document.getElementById('f-family').value;
@@ -758,9 +1181,9 @@ function render() {
     if (rep !== 'ALL' && r.rep !== rep) return false;
     if (summ !== 'ALL' && r.summary !== summ) return false;
     const sts = Object.values(r.cells).map(c => c.status);
-    if (mode === 'HAS_DONE' && !sts.includes('done')) return false;
-    if (mode === 'HAS_GAP' && !(sts.includes('missing') || sts.includes('raw'))) return false;
-    if (mode === 'ONLY_UNRUN' && sts.includes('done')) return false;
+    if (mode === 'HAS_EVAL' && !sts.includes('eval')) return false;
+    if (mode === 'HAS_GAP' && !(sts.includes('not_run') || sts.includes('raw_cs'))) return false;
+    if (mode === 'ONLY_UNRUN' && (sts.includes('eval') || sts.includes('run_only'))) return false;
     if (q) {
       const hay = (r.label + ' ' + r.rep_desc + ' ' + r.summ_desc + ' ' + r.synonyms.join(' ')).toLowerCase();
       if (!hay.includes(q)) return false;
@@ -777,18 +1200,14 @@ function render() {
     });
   }
 
-  // Group headers
   const groups = [];
   DATA.diseases.forEach(d => {
-    if (!groups.length || groups[groups.length - 1].name !== d.group) {
-      groups.push({ name: d.group, count: 1 });
-    } else {
-      groups[groups.length - 1].count++;
-    }
+    if (!groups.length || groups[groups.length - 1].name !== d.group) groups.push({ name: d.group, count: 1 });
+    else groups[groups.length - 1].count++;
   });
 
   const tbl = document.getElementById('matrix');
-  let html = '<thead><tr class="grp-row"><th class="sticky-col">Model (Representation | Summary)</th>';
+  let html = '<thead><tr class="grp-row"><th class="sticky-col">Model (representation | summarization)</th>';
   groups.forEach(g => { html += `<th colspan="${g.count}">${esc(g.name)}</th>`; });
   html += '</tr><tr class="col-row"><th class="sticky-col" data-sort="__RESET__">Showing ' + rows.length + ' / ' + DATA.rows.length + ' models (click to reset sort)</th>';
   DATA.diseases.forEach(d => {
@@ -805,20 +1224,8 @@ function render() {
     html += `<td class="sticky-col" data-row-idx="${idx}"><span class="fam-badge fam-${r.family}">${r.family}</span>${esc(r.label)}</td>`;
     DATA.diseases.forEach(d => {
       const c = r.cells[d.id];
-      let mainTxt = '', subTxt = '';
-      if (c.status === 'done') {
-        mainTxt = '✓' + (c.n_ranked != null ? ' ' + fmtNum(c.n_ranked) : '');
-        subTxt = c.sub_label || '';
-      } else if (c.status === 'raw') {
-        mainTxt = '◐' + (c.n_ranked != null ? ' ' + fmtNum(c.n_ranked) : '');
-        subTxt = c.sub_label || 'raw CS';
-      } else if (c.status === 'missing') {
-        mainTxt = '✗';
-        subTxt = '';
-      } else {
-        mainTxt = '—';
-        subTxt = 'N/A';
-      }
+      const mainTxt = glyph[c.status] + (c.n_ranked != null && c.status !== 'na' ? ' ' + fmtNum(c.n_ranked) : '');
+      const subTxt = c.sub_label || '';
       html += `<td class="cell st-${c.status}" data-row-idx="${idx}" data-dis="${esc(d.id)}"><div class="c-main">${esc(mainTxt)}</div>${subTxt ? `<div class="c-sub">${esc(subTxt)}</div>` : ''}</td>`;
     });
     html += '</tr>';
@@ -826,12 +1233,11 @@ function render() {
   html += '</tbody>';
   tbl.innerHTML = html;
 
-  // Bind column header clicks + hover
   tbl.querySelectorAll('thead tr.col-row th').forEach(th => {
     th.onclick = () => {
       const col = th.dataset.sort;
-      if (col === '__RESET__') { sortCol = null; }
-      else if (sortCol === col) { sortDir *= -1; }
+      if (col === '__RESET__') sortCol = null;
+      else if (sortCol === col) sortDir *= -1;
       else { sortCol = col; sortDir = -1; }
       render();
     };
@@ -840,41 +1246,37 @@ function render() {
       th.onmouseenter = ev => showTT(`
         <div class="tt-title">${esc(d.short)} (${esc(d.id)})</div>
         <div>${esc(d.desc)}</div>
-        <div class="tt-sec"><span class="tt-lbl">Synonyms:</span> ${d.synonyms.map(s => `<code>${esc(s)}</code>`).join(' ')}</div>
-      `, ev);
-      th.onmousemove = moveTT;
-      th.onmouseleave = hideTT;
+        <div class="tt-sec"><span class="tt-lbl">Synonyms:</span> ${d.synonyms.map(s => `<code>${esc(s)}</code>`).join(' ')}</div>`, ev);
+      th.onmousemove = moveTT; th.onmouseleave = hideTT;
     }
   });
 
-  // Bind row label hover
   tbl.querySelectorAll('td.sticky-col').forEach(td => {
     const r = rows[Number(td.dataset.rowIdx)];
     td.onmouseenter = ev => showTT(`
       <div class="tt-title">${esc(r.label)}</div>
       <div><span class="tt-lbl">Representation (${esc(r.rep)}):</span> ${esc(r.rep_desc)}</div>
-      <div class="tt-sec"><span class="tt-lbl">Summary (${esc(r.summary)}):</span> ${esc(r.summ_desc)}</div>
-      <div class="tt-sec"><span class="tt-lbl">Synonyms in data:</span> ${r.synonyms.map(s => `<code>${esc(s)}</code>`).join(' ')}</div>
-    `, ev);
-    td.onmousemove = moveTT;
-    td.onmouseleave = hideTT;
+      <div class="tt-sec"><span class="tt-lbl">Summarization (${esc(r.summary)}):</span> ${esc(r.summ_desc)}</div>
+      <div class="tt-sec"><span class="tt-lbl">Synonyms in the data:</span> ${r.synonyms.map(s => `<code>${esc(s)}</code>`).join(' ')}</div>`, ev);
+    td.onmousemove = moveTT; td.onmouseleave = hideTT;
   });
 
-  // Bind cell hover
   tbl.querySelectorAll('td.cell').forEach(td => {
     const r = rows[Number(td.dataset.rowIdx)];
     const d = DATA.diseases.find(x => x.id === td.dataset.dis);
     const c = r.cells[d.id];
-    const stLabel = { done: '✓ Run & evaluated', raw: '◐ Raw CS exists (not collapsed)', missing: '✗ Not run', na: '— Not applicable' }[c.status];
+    const metric = c.metric_value == null ? '' :
+      `<div><span class="tt-lbl">${esc(c.metric_name)}:</span> ${Number(c.metric_value).toFixed(3)}` +
+      (c.n_evaluated != null ? ` on ${fmtNum(c.n_evaluated)} drugs` : '') + `</div>`;
     td.onmouseenter = ev => showTT(`
-      <div class="tt-title">${esc(r.label)}  ×  ${esc(d.short)}</div>
-      <div><strong>Status:</strong> ${stLabel}${c.n_ranked != null ? ` &nbsp;|&nbsp; <strong>Ranked drugs:</strong> ${fmtNum(c.n_ranked)}` : ''}</div>
+      <div class="tt-title">${esc(r.label)} &nbsp;×&nbsp; ${esc(d.short)}</div>
+      <div><strong>Status:</strong> ${stLabel[c.status]}${c.n_ranked != null && c.status !== 'na' ? ` &nbsp;|&nbsp; <strong>Ranked drugs:</strong> ${fmtNum(c.n_ranked)}` : ''}</div>
+      ${metric}
       <div class="tt-sec">${esc(c.details)}</div>
-      <div class="tt-sec"><span class="tt-lbl">Synonyms in data:</span><br/>${c.synonyms.map(s => `<code>${esc(s)}</code>`).join(' ')}</div>
-      ${c.files.length ? `<div class="tt-sec"><span class="tt-lbl">Where to find it:</span><br/>${c.files.map(f => `<code>${esc(f)}</code>`).join('<br/>')}</div>` : ''}
-    `, ev);
-    td.onmousemove = moveTT;
-    td.onmouseleave = hideTT;
+      ${c.notes ? `<div class="tt-sec"><span class="tt-lbl">Runs:</span> ${esc(c.notes)}</div>` : ''}
+      <div class="tt-sec"><span class="tt-lbl">Synonyms in the data:</span><br/>${c.synonyms.map(s => `<code>${esc(s)}</code>`).join(' ')}</div>
+      ${c.files.length ? `<div class="tt-sec"><span class="tt-lbl">Where to find it:</span><br/>${c.files.map(f => `<code>${esc(f)}</code>`).join('<br/>')}</div>` : ''}`, ev);
+    td.onmousemove = moveTT; td.onmouseleave = hideTT;
   });
 }
 
@@ -889,11 +1291,69 @@ render();
 
 def main():
     data = build_matrix()
-    OUT_HTML.parent.mkdir(parents=True, exist_ok=True)
+    table = to_table(data)
+
+    n_cells = len(data['rows']) * len(data['diseases'])
+    assert len(table) == n_cells, f'{len(table)} TSV rows for {n_cells} cells'
+    assert table['status'].isin(STATUSES).all(), 'unknown status in the table'
+    assert int(table['status'].value_counts().reindex(STATUSES).fillna(0).sum()) == n_cells
+    for status, n in data['counts'].items():
+        assert int((table['status'] == status).sum()) == n, f'count mismatch for {status}'
+    assert table[table['is_evaluated']]['metric_value'].notna().all(), \
+        'an evaluated cell has no metric value'
+    assert table[table['is_run']]['n_drugs_ranked'].notna().all(), \
+        'a run cell has no ranked-drug count'
+    assert table[table['status'] == 'na']['n_drugs_ranked'].isna().all(), \
+        'a not-applicable cell carries a ranked-drug count'
+    assert table[table['status'] == 'raw_cs']['n_drugs_ranked'].isna().all(), \
+        'a raw_cs cell carries a ranked-drug count'
+
+    # Structural and domain invariants.
+    pub_active = table[(table['representation'] == 'BinChen2017_published')
+                       & (table['status'] != 'na')]
+    assert set(pub_active['summarization']) == {'wsRGES_chen2017w'}, \
+        'BinChen2017_published must map exclusively to wsRGES_chen2017w'
+    assert pub_active['source_files'].str.contains('lincs_cancer_sRGES.csv').all(), \
+        'BinChen2017_published must cite lincs_cancer_sRGES.csv'
+    assert (table[(table['disease'].str.endswith('_LM'))
+                  & (table['representation'].isin(['DEG', 'DEG_LM', 'DEG__binchen_r']))]
+            ['status'] == 'na').all(), \
+        'DEG variants on landmark-only disease signatures must be na'
+    assert (table[(table['representation'] == 'DEG_LM')
+                  & (table['summarization'] != 'TSR')]['status'] == 'na').all(), \
+        'DEG_LM on per-instance summarizations must be na'
+    stan_tsr = table[(table['disease'] == 'stan_als_tdp43')
+                     & (table['summarization'] == 'TSR')
+                     & (table['status'] != 'not_run') & (table['status'] != 'na')]
+    assert (stan_tsr['status'] == 'run_only').all(), \
+        'stan_als_tdp43 TSR cells must be run_only (un-evaluated)'
+    assert (stan_tsr['ks_convention'] == '0-based').all(), \
+        'stan_als_tdp43 TSR cells must retain the 0-based rank-convention flag'
+    lmdis_eval = table[(table['disease'].str.endswith('_LM'))
+                       & (table['status'] == 'eval')]
+    assert (lmdis_eval['ks_convention'] == '1-based').all(), \
+        'recomputed landmark-disease evaluated cells must report 1-based rank convention'
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_tsv = OUT_DIR / 'netcos_all_models_coverage_matrix.tsv'
+    out_html = OUT_DIR / 'netcos_all_models_coverage_matrix.html'
+    table.to_csv(out_tsv, sep='\t', index=False)
     html = HTML_TEMPLATE.replace('__DATA_JSON__', json.dumps(data, ensure_ascii=False))
-    OUT_HTML.write_text(html, encoding='utf-8')
-    print(f'Wrote {OUT_HTML} ({OUT_HTML.stat().st_size:,} bytes)')
-    print(f'Models: {len(data["rows"])} | Diseases: {len(data["diseases"])} | Counts: {data["counts"]}')
+    out_html.write_text(html, encoding='utf-8')
+    written = [out_tsv, out_html]
+    if MIRROR_DIR.exists():
+        mirror = MIRROR_DIR / out_html.name
+        mirror.write_text(html, encoding='utf-8')
+        written.append(mirror)
+
+    rec = data['reconciliation']
+    print(f'Models: {len(data["rows"])} | Diseases: {len(data["diseases"])} | '
+          f'Cells: {n_cells}')
+    print('Status counts: ' + ', '.join(f'{s}={data["counts"][s]}' for s in STATUSES))
+    print(f'Run registry reconciliation: {rec["claimed_runs"]}/{rec["inventory_runs"]} '
+          f'current runs accounted for, {rec["unaccounted_run_groups"]} unaccounted groups')
+    for p in written:
+        print(f'Wrote {p} ({p.stat().st_size:,} bytes)')
 
 
 if __name__ == '__main__':
