@@ -38,7 +38,8 @@ Inputs (paths from conf.py)
   tcga_wsRGES_per_drug_DEG__binchen_r.tsv,
   brca_lumA_wsRGES_per_drug_DEG__binchen_r.tsv
 - conf.OOUT_DIR / 'validations' / <slug>: step3 per-disease metrics and
-  positives/pool tables
+  positives/pool tables (mith_sig rows from task1_mith_sig_step3_per_disease_metrics.tsv
+  and task1_mith_sig_step3_positives_and_pool.tsv)
 - conf.case_study_paths(<slug>).oout_dir: <slug>_srges_per_drug.tsv
 - conf.BC_DISEASE_DATA / <cancer> / lincs_cancer_sRGES.csv
 - conf.LOGS_DIR / 'cs_runs.tsv', conf.OOUT_DIR / 'cs_runs_inventory.tsv'
@@ -303,6 +304,14 @@ def _is_bin_chen(row):
     return rid.endswith('_bin_chen_connectivity_score')
 
 
+def _mith_sig_rows(path):
+    """mith_sig rows of a step3 companion table (the other representations come from the step3 tables)."""
+    if not path.exists():
+        return pd.DataFrame()
+    t = pd.read_csv(path, sep='\t')
+    return t[t['representation'] == 'mith_sig']
+
+
 def load_sources():
     s7 = pd.read_csv(S7_DIR / 'step7_tcga_ic50_all_models.tsv', sep='\t')
     s7d = pd.read_csv(S7_DIR / 'step7d_ic50_by_cytotoxic_class.tsv', sep='\t')
@@ -348,12 +357,14 @@ def load_sources():
     s3_metrics = pd.concat([
         pd.read_csv(S3_DIR / 'step3_per_disease_metrics.tsv', sep='\t'),
         pd.read_csv(S3_DIR / 'step3_deg_per_disease_metrics.tsv', sep='\t'),
+        _mith_sig_rows(S3_DIR / 'task1_mith_sig_step3_per_disease_metrics.tsv'),
     ], ignore_index=True)
     s3_metrics = s3_metrics[(s3_metrics['scheme'] == 'exact') &
                             (s3_metrics['pfilter'] == 'none')].copy()
     s3_pool = pd.concat([
         pd.read_csv(S3_DIR / 'step3_positives_and_pool.tsv', sep='\t'),
         pd.read_csv(S3_DIR / 'step3_deg_positives_and_pool.tsv', sep='\t'),
+        _mith_sig_rows(S3_DIR / 'task1_mith_sig_step3_positives_and_pool.tsv'),
     ], ignore_index=True)
     s3_pool = s3_pool[s3_pool['pfilter'] == 'none'].copy()
 
@@ -378,14 +389,15 @@ def load_sources():
     cs_all = pd.read_csv(conf.LOGS_DIR / 'cs_runs.tsv', sep='\t', dtype=str)
     cs_all['_ts'] = _parse_ts(cs_all['timestamp'], cs_all['cs_run_id'])
     cs_all['_id_dt'] = _parse_run_id_date(cs_all['cs_run_id'])
-    ts_by_run = cs_all.drop_duplicates('cs_run_id', keep='last').set_index('cs_run_id')['_ts']
+    ts_by_key = (cs_all.drop_duplicates(['disease_run_id', 'cs_run_id'], keep='last')
+                       .set_index(['disease_run_id', 'cs_run_id'])['_ts'])
     cs_log = cs_all[cs_all.apply(_is_bin_chen, axis=1)]
     cs_log = cs_log[
         (cs_log['_ts'] >= CS_VALID_FROM)
         & (cs_log['_id_dt'].isna() | (cs_log['_id_dt'] >= CS_VALID_FROM))
     ].copy()
     cs_log['rep'] = cs_log.apply(_registry_rep, axis=1)
-    cs_log['base_dis'] = cs_log['disease_run_id'].str.replace('_pwfilt$', '', regex=True)
+    cs_log['base_dis'] = cs_log['disease_run_id'].str.replace('(_pwfilt|_mithsig)$', '', regex=True)
     cs_log['is_tsr'] = cs_log['drug_collapsed_before_cs'].isin(['1', '1.0', 'True'])
     # Latest run per distinct configuration.
     dedup_keys = ['disease_run_id', 'drug_run_id', 'mith', 'cs_on_LM',
@@ -396,7 +408,9 @@ def load_sources():
 
     inv = pd.read_csv(INVENTORY, sep='\t', dtype=str)
     inv = inv[inv['CS_METHOD'] == 'bin_chen'].copy()
-    inv['_ts'] = inv['cs_run_id'].map(ts_by_run)
+    suffix = inv['configuration'].map({'mith_pw_filt': '_pwfilt', 'mith_sig': '_mithsig'}).fillna('')
+    inv_dis = inv['panel'] + suffix
+    inv['_ts'] = pd.MultiIndex.from_arrays([inv_dis, inv['cs_run_id']]).map(ts_by_key)
     assert inv['_ts'].notna().all(), 'inventory runs missing from the run registry'
     assert (inv['_ts'] >= CS_VALID_FROM).all(), 'inventory holds superseded-sign runs'
 
@@ -410,6 +424,8 @@ def _registry_rep(row):
     """Representation of a cs_runs.tsv row, from its flags and disease id."""
     if str(row['disease_run_id']).endswith('_pwfilt'):
         return 'mith_pw_filt'
+    if str(row['disease_run_id']).endswith('_mithsig'):
+        return 'mith_sig'
     truthy = ('1', '1.0', 'True')
     mith = str(row['mith']) in truthy
     lm = str(row['cs_on_LM']) in truthy
@@ -846,6 +862,7 @@ def _case_study_cell(dis_id, rep, summ, src, raw_idx, tsr_n_drugs, syns):
 
     if len(ev):
         step3_file = ('step3_deg_per_disease_metrics.tsv' if rep.startswith('DEG')
+                      else 'task1_mith_sig_step3_per_disease_metrics.tsv' if rep == 'mith_sig'
                       else 'step3_per_disease_metrics.tsv')
         files.append(f'other_outputs/validations/{SLUG}/{step3_file}')
         files.append(f'other_outputs/validations/{SLUG}/'

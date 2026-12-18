@@ -5,7 +5,7 @@ differences against two reference scores.
 
 Design
 ------
-- Scores: every representation (DEG, mith, mith_LM, mith_pw, mith_pw_filt) x per-drug collapse
+- Scores: every representation (DEG, mith, mith_LM, mith_pw, mith_pw_filt, mith_sig) x per-drug collapse
   (wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, srges, best, best_all, wsRGES_chen2017w, TSR when a
   drug-wise CS run exists) of `tcga_wsRGES_per_drug_corrected.tsv` / `brca_lumA_wsRGES_per_drug_corrected.tsv`;
   the published Chen 2017 sRGES (`lincs_cancer_sRGES.csv`, column `sRGES`, BRCA file for both BRCA panels);
@@ -80,7 +80,7 @@ SEED = 7
 MIN_N = 3
 FIG_MIN_N = 10
 
-REPS_ORDER = ['DEG', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt']
+REPS_ORDER = ['DEG', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig']
 ALL_COLLAPSES = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'best', 'best_all',
                  'wsRGES_chen2017w', 'TSR']
 PICK_SHARED = ('mith_LM', 'sRGES_all')
@@ -108,6 +108,7 @@ REP_COLORS = {
     'mith_LM': '#2e86c1',
     'mith_pw': '#27ae60',
     'mith_pw_filt': '#8e44ad',
+    'mith_sig': '#d35400',
 }
 
 
@@ -283,7 +284,8 @@ def plot_fig1_leaderboard(res):
     axes[-1].axis('off')
     handles = [Line2D([0], [0], color=REP_COLORS[k], lw=6, label=l) for k, l in [
         ('BinChen2017_published', 'Chen 2017 published sRGES'), ('DEG', 'DEG'), ('mith', 'mith'),
-        ('mith_LM', 'mith_LM'), ('mith_pw', 'mith_pw'), ('mith_pw_filt', 'mith_pw_filt')]]
+        ('mith_LM', 'mith_LM'), ('mith_pw', 'mith_pw'), ('mith_pw_filt', 'mith_pw_filt'),
+        ('mith_sig', 'mith_sig')]]
     handles.append(Line2D([0], [0], color=REP_COLORS['BinChen2017_published'], ls='--', lw=1.4,
                           label='ρ of the Chen 2017 published sRGES'))
     axes[-1].legend(handles=handles, loc='center', fontsize=10, frameon=False)
