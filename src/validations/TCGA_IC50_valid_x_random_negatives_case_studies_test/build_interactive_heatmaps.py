@@ -1,64 +1,203 @@
 """
-Build a single self-contained interactive HTML heatmap explorer for:
-  - Step 7: Held-out TCGA ChEMBL IC50 Spearman rho and direct delta-rho vs Bin Chen 2017
-  - Step 3: MITHrIL (42 variants) + DEG (28 variants) AUROC, pAUROC, and positive-drug
-            negative-pool percentiles across both shared and full universes.
+Build a self-contained interactive HTML heatmap explorer for the NetCoS
+validation benchmarks.
 
-Click any column header to sort best-on-top (toggles direction on repeat click).
-Zero external dependencies; double-click the output HTML to open in any browser.
+Views included
+--------------
+- Step 7: TCGA ChEMBL IC50 Spearman rho and paired delta-rho vs published Chen
+  2017 scores across all evaluated representations and summarizations (with
+  optional landmark-disease models from step7d).
+- TCGA IC50 ROC/AUC & FDR: binary IC50 classification performance (Formulation
+  B1 at 10 uM, Formulation B2 at panel median, delta-AUC vs matched n_instances
+  depth baseline, and Formulation A at CS < 0) alongside profiling-depth
+  baselines and nested likelihood-ratio tests.
+- Step 3 (unified): case-study approved-drug AUROC, pAUROC@10%, AUPRC /
+  prevalence enrichment, depth-controlled logistic regression p-values, and
+  per-drug negative-pool percentiles across shared and full universes,
+  including profiling-depth baselines.
+- Exploratory Grid Search (Legacy): legacy rank-convention bin_chen TCGA IC50
+  grid runs, retained for exploratory comparison and superseded by Step 7.
 
-Usage:
-    python src/validations/TCGA_IC50_valid_x_random_negatives_case_studies_test/build_interactive_heatmaps.py
+Inputs (paths from conf.py)
+---------------------------
+- conf.BINCHEN_VALIDATION_OUT_DIR: step7_tcga_ic50_all_models.tsv,
+  step7d_ic50_by_cytotoxic_class.tsv
+- conf.OOUT_DIR / 'validations' / <slug>:
+  step3_unified_all_models_selection.tsv,
+  step3_unified_all_models_per_disease.tsv,
+  step3_unified_depth_control.tsv,
+  step3_unified_all_models_positive_percentiles.tsv,
+  task3_tcga_ic50_auc_all_models.tsv,
+  task3_tcga_ic50_auc_baselines_and_cytotoxic.tsv
+- conf.LOGS_DIR: BinChen2017_chembl_validation_IC50_correlation_runs.tsv
+
+Outputs
+-------
+- conf.OOUT_DIR / 'validations' / <slug> / interactive_heatmaps_step3_and_step7.html
+- mirrored to conf.OOUT_DIR / <slug> / interactive_heatmaps_step3_and_step7.html
+
+Usage
+-----
+    cd src && PYTHONPATH=. python \
+        validations/TCGA_IC50_valid_x_random_negatives_case_studies_test/\
+build_interactive_heatmaps.py
 """
 
 import json
 import math
-from pathlib import Path
+import re
 
 import numpy as np
 import pandas as pd
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-OOUT = REPO_ROOT / 'other_outputs'
-LOGS_DIR = REPO_ROOT / 'logs'
-S7_DIR = OOUT / 'validations' / 'binchen2017'
-S3_DIR = OOUT / 'validations' / 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
-OUT_HTML = OOUT / 'TCGA_IC50_valid_x_random_negatives_case_studies_test' / 'interactive_heatmaps_step3_and_step7.html'
+import conf
+
+SLUG = 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
+
+S7_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
+S3_DIR = conf.OOUT_DIR / 'validations' / SLUG
+LOGS_DIR = conf.LOGS_DIR
+OUT_HTML = S3_DIR / 'interactive_heatmaps_step3_and_step7.html'
+MIRROR_HTML = conf.OOUT_DIR / SLUG / 'interactive_heatmaps_step3_and_step7.html'
+
+TCGA_PANELS = [
+    ('BRCA_LumA__MCF7__SD8', 'BRCA_LumA / MCF7 (SD8)'),
+    ('BRCA__MCF7__SD8', 'BRCA bulk / MCF7 (SD8)'),
+    ('LIHC__HUH7__ChEMBL37', 'LIHC / HUH7 (Ch37)'),
+    ('LIHC__HUH7__SD8', 'LIHC / HUH7 (SD8)'),
+    ('LIHC__HEPG2__SD8', 'LIHC / HEPG2 (SD8)'),
+    ('LIHC__HEPG2__ChEMBL37', 'LIHC / HEPG2 (Ch37)'),
+    ('COAD__HT29__SD8', 'COAD / HT29 (SD8)'),
+]
+
+TCGA_REPS_ORDER = [
+    'BinChen2017_published',
+    'DEG__binchen_r',
+    'DEG',
+    'DEG_LM',
+    'mith',
+    'mith_LM',
+    'mith_pw',
+    'mith_pw_filt',
+    'mith_sig',
+]
+
+TCGA_LMDIS_REPS_ORDER = [
+    'mith_LMdisease',
+    'mith_LM_LMdisease',
+    'mith_pw_LMdisease',
+]
+
+TCGA_COLL_ORDER = [
+    'sRGES_published',
+    'wsRGES',
+    'sRGES_all',
+    'topline_wsRGES',
+    'topline_sRGES',
+    'srges',
+    'srges_71off',
+    'TSR',
+    'best',
+    'best_all',
+    'wsRGES_chen2017w',
+]
+
+TCGA_CORE_COLLS = {
+    'sRGES_published',
+    'wsRGES',
+    'sRGES_all',
+    'topline_wsRGES',
+    'topline_sRGES',
+    'srges',
+    'srges_71off',
+    'TSR',
+}
+
+BASELINE_LABEL_MAP = {
+    'n_instances_64lines': 'baseline_n_instances_64lines',
+    'n_instances_71lines': 'baseline_n_instances_71lines',
+    'n_cell_lines': 'baseline_n_cell_lines',
+}
 
 
 def clean(v):
     if v is None:
         return None
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
     if isinstance(v, (float, np.floating)):
         if math.isnan(v) or math.isinf(v):
             return None
         return round(float(v), 6)
     if isinstance(v, (int, np.integer)):
         return int(v)
+    if pd.isna(v):
+        return None
     return v
 
 
-def build_step7_data():
-    df = pd.read_csv(S7_DIR / 'step7_tcga_ic50_all_models.tsv', sep='\t')
-    panels = [
-        ('BRCA_LumA__MCF7__SD8', 'BRCA_LumA / MCF7 (SD8)'),
-        ('BRCA__MCF7__SD8', 'BRCA bulk / MCF7 (SD8)'),
-        ('LIHC__HUH7__ChEMBL37', 'LIHC / HUH7 (Ch37)'),
-        ('LIHC__HUH7__SD8', 'LIHC / HUH7 (SD8)'),
-        ('LIHC__HEPG2__SD8', 'LIHC / HEPG2 (SD8)'),
-        ('LIHC__HEPG2__ChEMBL37', 'LIHC / HEPG2 (Ch37)'),
-        ('COAD__HT29__SD8', 'COAD / HT29 (SD8)'),
-    ]
-    reps_order = ['BinChen2017_published', 'DEG__binchen_r', 'DEG', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt']
-    coll_order = ['sRGES_published', 'wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'TSR', 'best', 'best_all', 'wsRGES_chen2017w']
-    core_colls = {'sRGES_published', 'wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'TSR'}
+def _family_of(cfg, is_baseline=False):
+    if is_baseline or str(cfg).startswith('baseline'):
+        return 'BASELINE'
+    if cfg == 'BinChen2017_published':
+        return 'REF'
+    if str(cfg).startswith('DEG'):
+        return 'DEG'
+    return 'MITHrIL'
 
-    # Bin Chen published reference per panel
+
+def _truthy_col(series):
+    return series.astype(str).str.lower().isin(['true', '1'])
+
+
+def _extract_step3_badges(s7_df):
+    """Derive Step 3 pick/top-AUROC (config, collapse) badges directly from step7 table."""
+    pick_shared = set()
+    pick_full = set()
+    top_au = set()
+    if 'is_step3_pick_shared' in s7_df.columns:
+        sub = s7_df[_truthy_col(s7_df['is_step3_pick_shared'])]
+        pick_shared = set(zip(sub['config'], sub['collapse']))
+    if 'is_step3_pick_full' in s7_df.columns:
+        sub = s7_df[_truthy_col(s7_df['is_step3_pick_full'])]
+        pick_full = set(zip(sub['config'], sub['collapse']))
+    if 'is_step3_top_auroc' in s7_df.columns:
+        sub = s7_df[_truthy_col(s7_df['is_step3_top_auroc'])]
+        top_au = set(zip(sub['config'], sub['collapse']))
+    return {
+        'pick_shared': pick_shared,
+        'pick_full': pick_full,
+        'top_au': top_au,
+    }
+
+
+def _tcga_tag(cfg, coll, badges):
+    if cfg == 'BinChen2017_published':
+        return 'REF'
+    if (cfg, coll) in badges['pick_shared']:
+        return 'STEP3 PICK'
+    if (cfg, coll) in badges['top_au']:
+        return 'STEP3 TOP AU'
+    return ''
+
+
+def build_step7_data(s7_df, badges):
+    df = s7_df
     bc_ref = {}
-    for pid, _ in panels:
+    for pid, _ in TCGA_PANELS:
         hit = df[(df['panel'] == pid) & (df['config'] == 'BinChen2017_published')]
         if len(hit):
-            bc_ref[pid] = (clean(hit.iloc[0]['spearman_r']), clean(hit.iloc[0]['spearman_pval']), clean(hit.iloc[0]['n_drugs']))
+            bc_ref[pid] = (
+                clean(hit.iloc[0]['spearman_r']),
+                clean(hit.iloc[0]['spearman_pval']),
+                clean(hit.iloc[0]['n_drugs']),
+            )
+
+    # Preserve canonical order, plus append any extra config/collapse observed on disk.
+    extra_reps = [c for c in sorted(df['config'].dropna().unique()) if c not in TCGA_REPS_ORDER]
+    extra_colls = [c for c in sorted(df['collapse'].dropna().unique()) if c not in TCGA_COLL_ORDER]
+    reps_order = TCGA_REPS_ORDER + extra_reps
+    coll_order = TCGA_COLL_ORDER + extra_colls
 
     rows = []
     seen = set()
@@ -71,109 +210,370 @@ def build_step7_data():
             if key in seen:
                 continue
             seen.add(key)
-            tag = ''
-            if cfg == 'BinChen2017_published':
-                label = 'BinChen2017 published | sRGES'
-                tag = 'REF'
-            elif cfg == 'mith_LM' and coll == 'sRGES_all':
-                label = 'mith_LM | sRGES_all'
-                tag = 'STEP3 PICK'
-            elif cfg == 'mith' and coll == 'wsRGES':
-                label = 'mith | wsRGES'
-                tag = 'STEP3 TOP AU'
-            else:
-                label = f'{cfg} | {coll}'
-            family = 'REF' if cfg == 'BinChen2017_published' else ('DEG' if cfg.startswith('DEG') else 'MITHrIL')
+            tag = _tcga_tag(cfg, coll, badges)
+            label = 'BinChen2017 published | sRGES' if cfg == 'BinChen2017_published' else f'{cfg} | {coll}'
+            family = _family_of(cfg)
             cells = {}
-            for pid, _ in panels:
+            for pid, _ in TCGA_PANELS:
                 hit = sub[sub['panel'] == pid]
                 if len(hit):
-                    r_val = clean(hit.iloc[0]['spearman_r'])
-                    p_val = clean(hit.iloc[0]['spearman_pval'])
-                    n_val = clean(hit.iloc[0]['n_drugs'])
-                    ref_r, ref_p, ref_n = bc_ref.get(pid, (None, None, None))
-                    d_val = None if (r_val is None or ref_r is None) else round(r_val - ref_r, 6)
-                    cells[pid] = {'r': r_val, 'p': p_val, 'n': n_val, 'd': d_val, 'ref_r': ref_r, 'ref_n': ref_n}
+                    r0 = hit.iloc[0]
+                    ref_r, _ref_p, ref_n = bc_ref.get(pid, (None, None, None))
+                    cells[pid] = {
+                        'r': clean(r0['spearman_r']),
+                        'r_lo': clean(r0['r_ci_lo']) if 'r_ci_lo' in r0.index else None,
+                        'r_hi': clean(r0['r_ci_hi']) if 'r_ci_hi' in r0.index else None,
+                        'p': clean(r0['spearman_pval']),
+                        'n': clean(r0['n_drugs']),
+                        'd': clean(r0['delta_r_vs_binchen']),
+                        'd_lo': clean(r0['delta_binchen_ci_lo']),
+                        'd_hi': clean(r0['delta_binchen_ci_hi']),
+                        'n_sh': clean(r0['n_shared_binchen']),
+                        'bc_sh': clean(r0['binchen_r_on_shared']),
+                        'ref_r': ref_r,
+                        'ref_n': ref_n,
+                    }
                 else:
                     cells[pid] = None
             rows.append({
                 'label': label, 'config': cfg, 'collapse': coll, 'family': family,
-                'tag': tag, 'is_core': coll in core_colls and cfg != 'DEG__binchen_r',
-                'is_ref': cfg == 'BinChen2017_published', 'cells': cells,
+                'tag': tag, 'is_core': coll in TCGA_CORE_COLLS,
+                'is_ref': cfg == 'BinChen2017_published', 'is_lmdis': False,
+                'cells': cells,
             })
-    return {'panels': [{'id': p[0], 'label': p[1]} for p in panels], 'rows': rows}
+
+    # Optional LMdisease rows from step7d (drug_class == 'all'), shown behind the toggle.
+    s7d_path = S7_DIR / 'step7d_ic50_by_cytotoxic_class.tsv'
+    if s7d_path.exists():
+        s7d = pd.read_csv(s7d_path, sep='\t')
+        s7d = s7d[(s7d['drug_class'] == 'all') & (s7d['config'].isin(TCGA_LMDIS_REPS_ORDER)) & (s7d['n_drugs'] >= 10)]
+        for cfg in TCGA_LMDIS_REPS_ORDER:
+            for coll in coll_order:
+                sub = s7d[(s7d['config'] == cfg) & (s7d['collapse'] == coll)]
+                if sub.empty or (cfg, coll) in seen:
+                    continue
+                seen.add((cfg, coll))
+                cells = {}
+                for pid, _ in TCGA_PANELS:
+                    hit = sub[sub['panel'] == pid]
+                    if len(hit):
+                        r0 = hit.iloc[0]
+                        ref_r, _ref_p, ref_n = bc_ref.get(pid, (None, None, None))
+                        cells[pid] = {
+                            'r': clean(r0['spearman_r']),
+                            'r_lo': clean(r0['r_ci_lo']) if 'r_ci_lo' in r0.index else None,
+                            'r_hi': clean(r0['r_ci_hi']) if 'r_ci_hi' in r0.index else None,
+                            'p': clean(r0['spearman_pval']),
+                            'n': clean(r0['n_drugs']),
+                            'd': None, 'd_lo': None, 'd_hi': None,
+                            'n_sh': None, 'bc_sh': None,
+                            'ref_r': ref_r, 'ref_n': ref_n,
+                        }
+                    else:
+                        cells[pid] = None
+                rows.append({
+                    'label': f'{cfg} | {coll}', 'config': cfg, 'collapse': coll,
+                    'family': _family_of(cfg), 'tag': '',
+                    'is_core': coll in TCGA_CORE_COLLS,
+                    'is_ref': False, 'is_lmdis': True,
+                    'cells': cells,
+                })
+
+    return {'panels': [{'id': p[0], 'label': p[1]} for p in TCGA_PANELS], 'rows': rows}
 
 
-def build_step3_summary_data():
-    m_ms = pd.read_csv(S3_DIR / 'step3_mithril_model_selection.tsv', sep='\t')
-    d_ms = pd.read_csv(S3_DIR / 'step3_deg_model_selection.tsv', sep='\t')
-    ms = pd.concat([m_ms, d_ms], ignore_index=True)
+def build_task3_auc_data(badges):
+    t3 = pd.read_csv(S3_DIR / 'task3_tcga_ic50_auc_all_models.tsv', sep='\t')
+    t3b = pd.read_csv(S3_DIR / 'task3_tcga_ic50_auc_baselines_and_cytotoxic.tsv', sep='\t')
 
-    m_pd = pd.read_csv(S3_DIR / 'step3_per_disease_metrics.tsv', sep='\t')
-    d_pd = pd.read_csv(S3_DIR / 'step3_deg_per_disease_metrics.tsv', sep='\t')
-    pdm = pd.concat([m_pd, d_pd], ignore_index=True)
-    pdm['variant'] = pdm['representation'] + '|' + pdm['summary'] + '|' + pdm['pfilter']
+    # Index model_vs_baseline and nested_lr (10uM and med) by (panel, config, collapse).
+    mvb = t3b[(t3b['row_type'] == 'model_vs_baseline') & (t3b['stratum'] == 'all')]
+    mvb_map = {}
+    for _, r in mvb.iterrows():
+        mvb_map[(r['panel'], r['config'], r['collapse'])] = {
+            'baseline': clean(r['baseline']),
+            'd10': clean(r['delta_auc_B_10uM_vs_baseline']),
+            'd10_lo': clean(r['delta_auc_B_10uM_vs_baseline_ci_lo']),
+            'd10_hi': clean(r['delta_auc_B_10uM_vs_baseline_ci_hi']),
+            'dmed': clean(r['delta_auc_B_med_vs_baseline']),
+            'dmed_lo': clean(r['delta_auc_B_med_vs_baseline_ci_lo']),
+            'dmed_hi': clean(r['delta_auc_B_med_vs_baseline_ci_hi']),
+        }
+
+    nlr_10 = t3b[(t3b['row_type'] == 'nested_lr') & (t3b['stratum'] == 'all') & (t3b['cutoff'] == '10uM')]
+    nlr_10_map = {}
+    for _, r in nlr_10.iterrows():
+        nlr_10_map[(r['panel'], r['config'], r['collapse'])] = {
+            'baseline': clean(r['baseline']),
+            'daic': clean(r['delta_aic_full_minus_null']),
+            'p': clean(r['lr_pval']),
+            'rho_nins': clean(r['rho_cs_nins']),
+        }
+
+    nlr_med = t3b[(t3b['row_type'] == 'nested_lr') & (t3b['stratum'] == 'all') & (t3b['cutoff'] == 'med')]
+    nlr_med_map = {}
+    for _, r in nlr_med.iterrows():
+        nlr_med_map[(r['panel'], r['config'], r['collapse'])] = {
+            'baseline': clean(r['baseline']),
+            'daic': clean(r['delta_aic_full_minus_null']),
+            'p': clean(r['lr_pval']),
+        }
+
+    rows = []
+
+    # 1. Baseline rows from task3_tcga_ic50_auc_baselines_and_cytotoxic.tsv.
+    base_df = t3b[(t3b['row_type'] == 'baseline') & (t3b['stratum'] == 'all')]
+    for bname in ('baseline_n_instances_64lines', 'baseline_n_instances_matched_line'):
+        sub = base_df[base_df['model'] == bname]
+        if sub.empty:
+            continue
+        cells = {}
+        for pid, _ in TCGA_PANELS:
+            hit = sub[sub['panel'] == pid]
+            if len(hit):
+                r = hit.iloc[0]
+                cells[pid] = {
+                    'n': clean(r['n_drugs']),
+                    'n_act10': clean(r['n_active_10uM']),
+                    'n_actmed': clean(r['n_active_med']),
+                    'med_ic50': clean(r['panel_median_ic50_nM']),
+                    'b10': clean(r['roc_auc_B_10uM']),
+                    'b10_lo': clean(r['roc_auc_B_10uM_ci_lo']),
+                    'b10_hi': clean(r['roc_auc_B_10uM_ci_hi']),
+                    'pr10': clean(r['pr_auc_B_10uM']),
+                    'p10': clean(r['mwu_pval_B_10uM']),
+                    'bmed': clean(r['roc_auc_B_med']),
+                    'bmed_lo': clean(r['roc_auc_B_med_ci_lo']),
+                    'bmed_hi': clean(r['roc_auc_B_med_ci_hi']),
+                    'prmed': clean(r['pr_auc_B_med']),
+                    'pmed': clean(r['mwu_pval_B_med']),
+                    'a': None, 'a_lo': None, 'a_hi': None, 'pra': None,
+                    'a_st': None, 'n_neg': None, 'n_pos': None,
+                    'rfdr10': None, 'fdra10': None, 'rfdr_med': None, 'fdra_med': None,
+                    'db10': 0.0, 'db10_lo': None, 'db10_hi': None, 'db_name': bname,
+                    'lr10_daic': None, 'lr10_p': None, 'lrmed_daic': None, 'lrmed_p': None,
+                }
+            else:
+                cells[pid] = None
+        rows.append({
+            'label': bname, 'config': bname, 'collapse': 'n_instances',
+            'family': 'BASELINE', 'tag': 'BASELINE',
+            'is_core': True, 'is_ref': False, 'is_baseline': True, 'is_lmdis': False,
+            'cells': cells,
+        })
+
+    # 2. All evaluated model rows from task3_tcga_ic50_auc_all_models.tsv.
+    all_reps = TCGA_REPS_ORDER + TCGA_LMDIS_REPS_ORDER
+    extra_reps = [c for c in sorted(t3['config'].dropna().unique()) if c not in all_reps]
+    extra_colls = [c for c in sorted(t3['collapse'].dropna().unique()) if c not in TCGA_COLL_ORDER]
+    reps_order = all_reps + extra_reps
+    coll_order = TCGA_COLL_ORDER + extra_colls
+
+    seen = set()
+    for cfg in reps_order:
+        for coll in coll_order:
+            sub = t3[(t3['config'] == cfg) & (t3['collapse'] == coll)]
+            if sub.empty:
+                continue
+            key = (cfg, coll)
+            if key in seen:
+                continue
+            seen.add(key)
+            is_lmdis = bool(sub['is_lmdisease'].astype(str).str.lower().isin(['true', '1']).any())
+            tag = _tcga_tag(cfg, coll, badges)
+            label = 'BinChen2017 published | sRGES' if cfg == 'BinChen2017_published' else f'{cfg} | {coll}'
+            family = _family_of(cfg)
+            cells = {}
+            for pid, _ in TCGA_PANELS:
+                hit = sub[sub['panel'] == pid]
+                if len(hit):
+                    r = hit.iloc[0]
+                    mv = mvb_map.get((pid, cfg, coll), {})
+                    lr10 = nlr_10_map.get((pid, cfg, coll), {})
+                    lrmed = nlr_med_map.get((pid, cfg, coll), {})
+                    cells[pid] = {
+                        'n': clean(r['n_drugs']),
+                        'n_act10': clean(r['n_active_10uM']),
+                        'n_actmed': clean(r['n_active_med']),
+                        'med_ic50': clean(r['panel_median_ic50_nM']),
+                        'b10': clean(r['roc_auc_B_10uM']),
+                        'b10_lo': clean(r['roc_auc_B_10uM_ci_lo']),
+                        'b10_hi': clean(r['roc_auc_B_10uM_ci_hi']),
+                        'pr10': clean(r['pr_auc_B_10uM']),
+                        'p10': clean(r['mwu_pval_B_10uM']),
+                        'bmed': clean(r['roc_auc_B_med']),
+                        'bmed_lo': clean(r['roc_auc_B_med_ci_lo']),
+                        'bmed_hi': clean(r['roc_auc_B_med_ci_hi']),
+                        'prmed': clean(r['pr_auc_B_med']),
+                        'pmed': clean(r['mwu_pval_B_med']),
+                        'a': clean(r['roc_auc_A']),
+                        'a_lo': clean(r['roc_auc_A_ci_lo']),
+                        'a_hi': clean(r['roc_auc_A_ci_hi']),
+                        'pra': clean(r['pr_auc_A']),
+                        'a_st': str(r['auc_A_status']) if pd.notna(r['auc_A_status']) else None,
+                        'n_neg': clean(r['n_cs_neg']),
+                        'n_pos': clean(r['n_cs_pos']),
+                        'rfdr10': clean(r['repurp_fdr_at_10uM']),
+                        'fdra10': clean(r['fdr_A_at_10uM']),
+                        'rfdr_med': clean(r['repurp_fdr_at_med']),
+                        'fdra_med': clean(r['fdr_A_at_med']),
+                        'db10': mv.get('d10'),
+                        'db10_lo': mv.get('d10_lo'),
+                        'db10_hi': mv.get('d10_hi'),
+                        'db_name': mv.get('baseline') or lr10.get('baseline'),
+                        'lr10_daic': lr10.get('daic'),
+                        'lr10_p': lr10.get('p'),
+                        'lrmed_daic': lrmed.get('daic'),
+                        'lrmed_p': lrmed.get('p'),
+                    }
+                else:
+                    cells[pid] = None
+            rows.append({
+                'label': label, 'config': cfg, 'collapse': coll, 'family': family,
+                'tag': tag, 'is_core': coll in TCGA_CORE_COLLS,
+                'is_ref': cfg == 'BinChen2017_published', 'is_baseline': False,
+                'is_lmdis': is_lmdis, 'cells': cells,
+            })
+
+    n_db10_cells = sum(
+        1 for r in rows if not r['is_baseline']
+        for c in r['cells'].values()
+        if c is not None and c.get('db10') is not None
+    )
+    n_model_cells = sum(
+        1 for r in rows if not r['is_baseline']
+        for c in r['cells'].values()
+        if c is not None
+    )
+    return {
+        'panels': [{'id': p[0], 'label': p[1]} for p in TCGA_PANELS],
+        'rows': rows,
+        'meta': {'n_db10_cells': n_db10_cells, 'n_model_cells': n_model_cells},
+    }
+
+
+def _tcga_to_step3_variants(pairs):
+    """Map TCGA (config, collapse) pairs to Step 3 variant IDs (rep|summ|none)."""
+    out = set()
+    for cfg, coll in pairs:
+        summ = 'sRGES' if coll == 'sRGES_all' else coll
+        out.add(f'{cfg}|{summ}|none')
+    return out
+
+
+def build_step3_summary_data(badges):
+    ms = pd.read_csv(S3_DIR / 'step3_unified_all_models_selection.tsv', sep='\t')
+    pdm = pd.read_csv(S3_DIR / 'step3_unified_all_models_per_disease.tsv', sep='\t')
+    dc = pd.read_csv(S3_DIR / 'step3_unified_depth_control.tsv', sep='\t')
+
+    pick_by_univ = {
+        'shared': _tcga_to_step3_variants(badges['pick_shared']),
+        'full': _tcga_to_step3_variants(badges['pick_full']),
+    }
 
     out = {}
+    meta = {}
     for u in ('shared', 'full'):
         ex_pd = ms[(ms['universe'] == u) & (ms['scheme'] == 'exact') & (ms['aggregation'] == 'per_disease')].set_index('variant')
         ex_pp = ms[(ms['universe'] == u) & (ms['scheme'] == 'exact') & (ms['aggregation'] == 'per_positive')].set_index('variant')
         ex_pr = ms[(ms['universe'] == u) & (ms['scheme'] == 'exact') & (ms['aggregation'] == 'pooled_raw')].set_index('variant')
         dis_u = pdm[(pdm['universe'] == u) & (pdm['scheme'] == 'exact')]
+        dc_u = dc[dc['universe'] == u].set_index('variant')
+
+        # Dynamic metadata counts and per-universe top AUROC model (no hand-written literals).
+        n_pos_max = int(ex_pd['n_positives'].max()) if len(ex_pd) else 0
+        n_variants = int(len(ex_pd))
+        n_baselines = int(ex_pd['is_baseline'].astype(bool).sum()) if len(ex_pd) else 0
+        n_models = n_variants - n_baselines
+        ex_pd_models = ex_pd[~ex_pd['is_baseline'].astype(bool)]
+        top_au_variant = str(ex_pd_models['auroc'].idxmax()) if len(ex_pd_models) else ''
+        meta[u] = {
+            'n_variants': n_variants,
+            'n_models': n_models,
+            'n_baselines': n_baselines,
+            'n_positives': n_pos_max,
+            'top_au_variant': top_au_variant,
+        }
 
         rows = []
         for v, r_pd in ex_pd.iterrows():
-            rep, summ, pf = r_pd['representation'], r_pd['summary'], r_pd['pfilter']
-            family = 'DEG' if rep.startswith('DEG') else 'MITHrIL'
-            tag = ''
-            if u == 'shared' and v == 'mith_LM|sRGES|none':
-                tag = 'SELECTED'
-            elif u == 'full' and v == 'mith|TSR|none':
-                tag = 'SELECTED'
-            elif v == 'mith|wsRGES|none':
-                tag = 'TOP AU'
-            r_pp = ex_pp.loc[v]
+            rep, summ, pf = str(r_pd['representation']), str(r_pd['summary']), str(r_pd['pfilter'])
+            is_base = bool(r_pd['is_baseline'])
+            family = _family_of(rep, is_baseline=is_base)
+            if is_base:
+                label = BASELINE_LABEL_MAP.get(summ, f'baseline_{summ}')
+                tag = 'BASELINE'
+            else:
+                label = f'{rep} | {summ}'
+                tag = ''
+                if v in pick_by_univ[u]:
+                    tag = 'STEP3 PICK'
+                elif v == top_au_variant:
+                    tag = 'STEP3 TOP AU'
+
+            r_pp = ex_pp.loc[v] if v in ex_pp.index else None
             r_pr = ex_pr.loc[v] if v in ex_pr.index else None
+            r_dc = dc_u.loc[v] if v in dc_u.index else None
             dv = dis_u[dis_u['variant'] == v].set_index('disease')
 
             def dget(dis, col):
-                return clean(dv.loc[dis, col]) if dis in dv.index else None
+                return clean(dv.loc[dis, col]) if (dis in dv.index and col in dv.columns) else None
 
             rows.append({
                 'variant': v,
-                'label': f'{rep} | {summ} | {pf}',
-                'rep': rep, 'summ': summ, 'pfilter': pf, 'family': family, 'tag': tag,
+                'label': label,
+                'rep': rep, 'summ': summ, 'pfilter': pf,
+                'family': family, 'tag': tag, 'is_baseline': is_base,
+                'eligible': clean(r_pd['eligible']),
+                'n_pos': clean(r_pd['n_positives']),
                 'au_pd': clean(r_pd['auroc']),
                 'au_pd_p': clean(r_pd['auroc_p_vs_random_positives']),
-                'au_pp': clean(r_pp['auroc']),
+                'au_pp': clean(r_pp['auroc']) if r_pp is not None else None,
                 'au_pr': clean(r_pr['auroc']) if r_pr is not None else None,
+                'pau_pd': clean(r_pd['pauroc_fpr10']),
+                'pau_pd_p': clean(r_pd['pauroc_fpr10_p_vs_random_positives']),
+                'pau_pd_se': clean(r_pd['pauroc_fpr10_jackknife_se']),
+                'pau_pp': clean(r_pp['pauroc_fpr10']) if r_pp is not None else None,
+                'pau_pr': clean(r_pr['pauroc_fpr10']) if r_pr is not None else None,
+                'auprc_pd': clean(r_pd['auprc']),
+                'auprc_x_pd': clean(r_pd['auprc_over_prevalence']),
+                'rec5_pd': clean(r_pd['recall_top5pct']),
+                'rec10_pd': clean(r_pd['recall_top10pct']),
+                'rec10_pp': clean(r_pp['recall_top10pct']) if r_pp is not None else None,
+                'med_pd': clean(r_pd['median_pos_percentile']),
+                'dc_lr_p': clean(r_dc['lr_pval']) if r_dc is not None else None,
+                'dc_daic': clean(r_dc['delta_aic_full_minus_null']) if r_dc is not None else None,
+                'dc_perm_ex': clean(r_dc['depth_perm_excess_auroc']) if r_dc is not None else None,
+                'dc_perm_p': clean(r_dc['depth_perm_pval']) if r_dc is not None else None,
+                'dc_rho': clean(r_dc['rho_score_n71']) if r_dc is not None else None,
                 'au_asthma': dget('asthma_GSE152004', 'auroc'),
                 'au_ipf': dget('ipf', 'auroc'),
                 'au_als': dget('als_NYGC', 'auroc'),
-                'rec5_pd': clean(r_pd['recall_top5pct']),
-                'rec10_pd': clean(r_pd['recall_top10pct']),
-                'rec10_pp': clean(r_pp['recall_top10pct']),
-                'pau_pd': clean(r_pd['pauroc_fpr10']),
-                'pau_pd_p': clean(r_pd['pauroc_fpr10_p_vs_random_positives']),
-                'pau_pp': clean(r_pp['pauroc_fpr10']),
-                'pau_pr': clean(r_pr['pauroc_fpr10']) if r_pr is not None else None,
                 'pau_asthma': dget('asthma_GSE152004', 'pauroc_fpr10'),
                 'pau_ipf': dget('ipf', 'pauroc_fpr10'),
                 'pau_als': dget('als_NYGC', 'pauroc_fpr10'),
-                'med_pd': clean(r_pd['median_pos_percentile']),
+                'auprc_asthma': dget('asthma_GSE152004', 'auprc'),
+                'auprc_ipf': dget('ipf', 'auprc'),
+                'auprc_als': dget('als_NYGC', 'auprc'),
+                'auprcx_asthma': dget('asthma_GSE152004', 'auprc_over_prevalence'),
+                'auprcx_ipf': dget('ipf', 'auprc_over_prevalence'),
+                'auprcx_als': dget('als_NYGC', 'auprc_over_prevalence'),
                 'med_asthma': dget('asthma_GSE152004', 'median_pos_percentile'),
                 'med_ipf': dget('ipf', 'median_pos_percentile'),
                 'med_als': dget('als_NYGC', 'median_pos_percentile'),
+                'npos_asthma': dget('asthma_GSE152004', 'n_positives'),
+                'npos_ipf': dget('ipf', 'n_positives'),
+                'npos_als': dget('als_NYGC', 'n_positives'),
+                'nneg_asthma': dget('asthma_GSE152004', 'n_negatives'),
+                'nneg_ipf': dget('ipf', 'n_negatives'),
+                'nneg_als': dget('als_NYGC', 'n_negatives'),
             })
         out[u] = rows
-    return out
+    return out, meta
 
 
 def build_step3_drug_percentiles():
-    m_pos = pd.read_csv(S3_DIR / 'step3_positive_percentiles.tsv', sep='\t')
-    d_pos = pd.read_csv(S3_DIR / 'step3_deg_positive_percentiles.tsv', sep='\t')
-    pos = pd.concat([m_pos, d_pos], ignore_index=True)
-    pos['variant'] = pos['representation'] + '|' + pos['summary'] + '|' + pos['pfilter']
+    pos = pd.read_csv(S3_DIR / 'step3_unified_all_models_positive_percentiles.tsv', sep='\t')
     pos['pct'] = pos['q_negative_pool'] * 100.0
 
     out = {}
@@ -184,13 +584,19 @@ def build_step3_drug_percentiles():
         drugs_df = sub[['disease', 'positive']].drop_duplicates().copy()
         drugs_df['ord'] = drugs_df['disease'].map(dis_order)
         drugs_df = drugs_df.sort_values(['ord', 'positive'])
-        drugs = [{'id': f"{r['disease']}::{r['positive']}", 'drug': r['positive'], 'disease': dis_short[r['disease']]}
-                 for _, r in drugs_df.iterrows()]
+        drugs = [
+            {'id': f"{r['disease']}::{r['positive']}", 'drug': r['positive'], 'disease': dis_short[r['disease']]}
+            for _, r in drugs_df.iterrows()
+        ]
 
         rows = []
         for v, g in sub.groupby('variant', sort=False):
-            rep, summ, pf = g.iloc[0]['representation'], g.iloc[0]['summary'], g.iloc[0]['pfilter']
-            family = 'DEG' if rep.startswith('DEG') else 'MITHrIL'
+            rep = str(g.iloc[0]['representation'])
+            summ = str(g.iloc[0]['summary'])
+            pf = str(g.iloc[0]['pfilter'])
+            is_base = bool(g.iloc[0]['is_baseline'])
+            family = _family_of(rep, is_baseline=is_base)
+            label = BASELINE_LABEL_MAP.get(summ, f'baseline_{summ}') if is_base else f'{rep} | {summ}'
             cells = {}
             hits10, hits25, vals = 0, 0, []
             for _, r in g.iterrows():
@@ -205,8 +611,9 @@ def build_step3_drug_percentiles():
                     if not miss and pct <= 25.0:
                         hits25 += 1
             rows.append({
-                'variant': v, 'label': f'{rep} | {summ} | {pf}',
-                'rep': rep, 'summ': summ, 'pfilter': pf, 'family': family,
+                'variant': v, 'label': label,
+                'rep': rep, 'summ': summ, 'pfilter': pf,
+                'family': family, 'is_baseline': is_base,
                 'hits10': hits10, 'hits25': hits25,
                 'med_all': clean(float(np.median(vals))) if vals else None,
                 'cells': cells,
@@ -215,8 +622,18 @@ def build_step3_drug_percentiles():
     return out
 
 
-def build_grid_search_data():
-    """All post-11/05/2026 bin_chen runs from logs/BinChen2017_chembl_validation_IC50_correlation_runs.tsv."""
+_RID_DATE_RE = re.compile(r'^(\d{2})_(\d{2})_(\d{4})_')
+
+
+def _run_date_from_id(rid, fallback_dt=''):
+    m = _RID_DATE_RE.match(str(rid))
+    if m:
+        return f'{m.group(3)}-{m.group(2)}-{m.group(1)}'
+    return str(fallback_dt)[:10] if fallback_dt else ''
+
+
+def build_grid_search_data(s7_df):
+    """Exploratory legacy-rank-convention bin_chen grid runs from the IC50 correlation log."""
     df = pd.read_csv(LOGS_DIR / 'BinChen2017_chembl_validation_IC50_correlation_runs.tsv', sep='\t', dtype=str)
     sub = df[(df['CS_METHOD'] == 'bin_chen') & (df['datetime'] >= '2026-05-11')].copy()
 
@@ -248,31 +665,67 @@ def build_grid_search_data():
     sub['spearman_p_f'] = pd.to_numeric(sub['spearman_pval'], errors='coerce')
     sub['n_f'] = pd.to_numeric(sub['n_unique_drugs'], errors='coerce')
 
-    # Keep latest run per unique config x cancer
+    # Read Fig. 4 / lincs_cancer_sRGES.csv matched-line SD8 reference dynamically from the log
+    # before dropping landmark-disease DEG rows.
+    sd5_ref = {}
+    sd5_sub = sub[sub['spearman_r_SD5'].notna() & (sub['ic50_scope'] == 'matched')].copy()
+    sd5_sub['sd5_r'] = pd.to_numeric(sd5_sub['spearman_r_SD5'], errors='coerce')
+    sd5_sub['sd5_n'] = pd.to_numeric(sd5_sub['n_overlap_BC_SD5'], errors='coerce')
+    for c in ('BRCA', 'LIHC', 'COAD'):
+        h = sd5_sub[(sd5_sub['cancer'] == c) & sd5_sub['sd5_r'].notna()].sort_values('datetime')
+        if len(h):
+            sd5_ref[c] = (clean(h.iloc[-1]['sd5_r']), clean(h.iloc[-1]['sd5_n']))
+
+    # Drop landmark-disease DEG and DEG_LM rows: without MITHrIL propagation,
+    # landmark-restricted disease signatures are bit-identical to full DEG.
+    sub = sub[~(sub['lm_dis'] & sub['rep'].isin(['DEG', 'DEG_LM']))].copy()
+
     key_cols = ['rep', 'lm_dis', 'LINCS_drug_collapse_method', 'IC50_drug_collapse_method', 'ic50_scope']
     sub = sub.sort_values('datetime').drop_duplicates(subset=key_cols + ['cancer'], keep='last')
 
+    # Dynamic matched-line SD8 drug counts from step7_tcga_ic50_all_models.tsv.
+    sd8_panel_map = {
+        'BRCA': 'BRCA__MCF7__SD8',
+        'LIHC': 'LIHC__HEPG2__SD8',
+        'COAD': 'COAD__HT29__SD8',
+    }
+    matched_sd8_n = {}
+    for c, pid in sd8_panel_map.items():
+        hit = s7_df[(s7_df['panel'] == pid) & (s7_df['config'] == 'DEG') & (s7_df['collapse'] == 'srges')]
+        matched_sd8_n[c] = clean(hit.iloc[0]['n_drugs']) if len(hit) else None
+
+    # Published Chen et al. (2017, Nat. Commun. 8:16022) Fig. 3 matched-line sRGES values.
     fig3_ref = {'BRCA': 0.33, 'LIHC': 0.58, 'COAD': 0.41}
+    fig3_cells = {}
+    fig4_cells = {}
+    for c in ('BRCA', 'LIHC', 'COAD'):
+        fig3_cells[c] = {
+            'r': fig3_ref[c], 'p': None, 'n': matched_sd8_n[c], 'd3': 0.0,
+            'rid': 'Chen et al. 2017 (Nat. Commun. 8:16022), Fig. 3',
+            'rdate': '2017 (published)',
+            'src_note': f'Published Fig. 3 rho={fig3_ref[c]:.2f}; matched-line SD8 overlap n={matched_sd8_n[c]} from step7_tcga_ic50_all_models.tsv ({sd8_panel_map[c]}).',
+        }
+        r4, n4 = sd5_ref.get(c, (None, matched_sd8_n[c]))
+        d4 = None if r4 is None else round(r4 - fig3_ref[c], 6)
+        fig4_cells[c] = {
+            'r': r4, 'p': None, 'n': n4, 'd3': d4,
+            'rid': 'Chen et al. 2017 (Nat. Commun. 8:16022), Fig. 4 / lincs_cancer_sRGES.csv',
+            'rdate': '2017 (published bundle)',
+            'src_note': 'Loaded from spearman_r_SD5 / n_overlap_BC_SD5 in BinChen2017_chembl_validation_IC50_correlation_runs.tsv (lincs_cancer_sRGES.csv on matched-line SD8 drugs).',
+        }
+
     rows = [
         {
-            'label': 'BinChen2017 Fig. 3 (paper, matched line srges)',
+            'label': 'BinChen2017 Fig. 3 (published, matched-line srges)',
             'rep': 'BinChen2017_published', 'lm_dis': False, 'coll': 'srges',
             'ic50_coll': 'median', 'ic50_scope': 'matched', 'family': 'REF', 'is_ref': True, 'tag': 'FIG 3 REF',
-            'cells': {
-                'BRCA': {'r': 0.33, 'p': None, 'n': 100, 'd3': 0.0, 'rid': 'Chen 2017 Fig. 3'},
-                'LIHC': {'r': 0.58, 'p': None, 'n': 24, 'd3': 0.0, 'rid': 'Chen 2017 Fig. 3'},
-                'COAD': {'r': 0.41, 'p': None, 'n': 58, 'd3': 0.0, 'rid': 'Chen 2017 Fig. 3'},
-            },
+            'cells': fig3_cells,
         },
         {
-            'label': 'BinChen2017 Fig. 4 (SD5 all-line sRGES, line drugs)',
+            'label': 'BinChen2017 Fig. 4 (lincs_cancer_sRGES.csv, matched-line drugs)',
             'rep': 'BinChen2017_published', 'lm_dis': False, 'coll': 'sRGES_published',
             'ic50_coll': 'median', 'ic50_scope': 'matched', 'family': 'REF', 'is_ref': True, 'tag': 'FIG 4 REF',
-            'cells': {
-                'BRCA': {'r': 0.49, 'p': None, 'n': 100, 'd3': 0.16, 'rid': 'Chen 2017 Fig. 4 / SD5'},
-                'LIHC': {'r': 0.61, 'p': None, 'n': 24, 'd3': 0.03, 'rid': 'Chen 2017 Fig. 4 / SD5'},
-                'COAD': {'r': 0.30, 'p': None, 'n': 58, 'd3': -0.11, 'rid': 'Chen 2017 Fig. 4 / SD5'},
-            },
+            'cells': fig4_cells,
         },
     ]
 
@@ -281,16 +734,23 @@ def build_grid_search_data():
         dis_tag = 'LMdis' if lm_dis else 'FullDis'
         ic_tag = f'IC50:{ic_coll}/{ic_scope}'
         label = f'{rep} ({dis_tag}) | {coll} [{ic_tag}]'
-        family = 'DEG' if rep.startswith('DEG') else 'MITHrIL'
+        family = _family_of(rep)
         cells = {}
         for c in ('BRCA', 'LIHC', 'COAD'):
             hit = g[g['cancer'] == c]
             if len(hit):
-                r_v = clean(hit.iloc[0]['spearman_r_f'])
-                p_v = clean(hit.iloc[0]['spearman_p_f'])
-                n_v = clean(hit.iloc[0]['n_f'])
+                h0 = hit.iloc[0]
+                r_v = clean(h0['spearman_r_f'])
+                p_v = clean(h0['spearman_p_f'])
+                n_v = clean(h0['n_f'])
                 d3 = None if r_v is None else round(r_v - fig3_ref[c], 6)
-                cells[c] = {'r': r_v, 'p': p_v, 'n': n_v, 'd3': d3, 'rid': str(hit.iloc[0]['cs_run_id'])}
+                rid = str(h0['cs_run_id'])
+                rdate = _run_date_from_id(rid, str(h0['datetime']))
+                cells[c] = {
+                    'r': r_v, 'p': p_v, 'n': n_v, 'd3': d3,
+                    'rid': rid, 'rdate': rdate,
+                    'edate': str(h0['datetime'])[:10],
+                }
             else:
                 cells[c] = None
         rows.append({
@@ -313,11 +773,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>NetCoS Interactive Heatmaps — Step 3 &amp; Step 7</title>
+<title>NetCoS Interactive Heatmaps — Step 3, Step 7 &amp; IC50 ROC/AUC</title>
 <style>
   :root {
     --bg: #f7f9fc; --card: #ffffff; --border: #dce2ec; --text: #1b2430; --muted: #5a677a;
-    --accent: #1f4e9c; --accent-soft: #e8f0fe; --ref: #b03a2e;
+    --accent: #1f4e9c; --accent-soft: #e8f0fe; --ref: #b03a2e; --base: #7c2d12;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
@@ -325,7 +785,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   header h1 { margin: 0; font-size: 17px; font-weight: 600; }
   header p { margin: 0; font-size: 12px; color: #b9c8e0; }
   .tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px 0; background: #fff; border-bottom: 1px solid var(--border); }
-  .tab { padding: 8px 14px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; cursor: pointer; background: transparent; color: var(--muted); font-weight: 600; font-size: 12.5px; }
+  .tab { padding: 8px 13px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; cursor: pointer; background: transparent; color: var(--muted); font-weight: 600; font-size: 12.5px; }
   .tab:hover { color: var(--accent); background: #f3f6fb; }
   .tab.active { background: var(--bg); color: var(--accent); border-color: var(--border); position: relative; top: 1px; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 20px; background: var(--bg); border-bottom: 1px solid var(--border); }
@@ -334,7 +794,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .btn { padding: 4px 10px; border: 1px solid var(--border); background: #fff; border-radius: 5px; cursor: pointer; font-size: 12px; color: var(--text); font-weight: 500; }
   .btn:hover { background: #eef3fb; border-color: var(--accent); }
   .btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  input[type="text"] { padding: 5px 9px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px; width: 210px; }
+  input[type="text"] { padding: 5px 9px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px; width: 215px; }
   .hint { font-size: 11.5px; color: var(--muted); margin-left: auto; }
   .wrap { padding: 12px 20px 28px; overflow-x: auto; }
   table { border-collapse: separate; border-spacing: 0; background: #fff; border: 1px solid var(--border); border-radius: 6px; }
@@ -343,14 +803,17 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   thead th:hover { background: #e2eaf6; color: var(--accent); }
   thead th.sorted { background: #dce8fb; color: var(--accent); }
   thead th .arrow { margin-left: 4px; font-size: 10px; }
-  thead th:first-child, tbody td:first-child { position: sticky; left: 0; text-align: left; z-index: 2; background: #fff; border-right: 2px solid #cbd5e1; min-width: 235px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  thead th:first-child, tbody td:first-child { position: sticky; left: 0; text-align: left; z-index: 2; background: #fff; border-right: 2px solid #cbd5e1; min-width: 245px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
   tbody td:first-child { cursor: help; }
   thead th:first-child { z-index: 4; background: #f1f4f9; }
   tbody tr:hover td:first-child { background: #f5f8ff; text-decoration: underline dotted #64748b; }
   tr.ref-row td { border-bottom: 2px solid #334155; }
   tr.ref-row td:first-child { font-weight: 700; color: var(--ref); background: #fdf2f2; }
+  tr.base-row td { border-top: 1px dashed #b45309; border-bottom: 1px dashed #b45309; }
+  tr.base-row td:first-child { font-weight: 700; color: var(--base); background: #fff7ed; }
   .badge { display: inline-block; font-family: system-ui, sans-serif; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 3px; margin-left: 6px; vertical-align: middle; }
   .badge-ref { background: #fde2e1; color: #922b21; }
+  .badge-base { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
   .badge-pick { background: #dbeafe; color: #1e40af; }
   .badge-top { background: #dcfce7; color: #166534; }
   .badge-deg { background: #f1f5f9; color: #475569; }
@@ -358,47 +821,65 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   td.cell-hit10 { outline: 2px solid #dc2626; outline-offset: -2px; font-weight: 700; }
   td.cell-na { background: #f1f5f9 !important; color: #94a3b8 !important; }
   td.cell-refband { background: #eceff1 !important; color: #922b21 !important; font-weight: 700; }
-  #tooltip { position: fixed; pointer-events: none; display: none; background: rgba(20, 34, 56, 0.97); color: #fff; padding: 9px 12px; border-radius: 6px; font-size: 11.5px; line-height: 1.5; z-index: 99; box-shadow: 0 4px 18px rgba(0,0,0,0.28); max-width: 380px; }
+  td.cell-baseband { background: #fff7ed !important; color: #9a3412 !important; font-weight: 700; }
+  td.cell-dim { opacity: 0.52; font-style: italic; }
+  #tooltip { position: fixed; pointer-events: none; display: none; background: rgba(20, 34, 56, 0.97); color: #fff; padding: 9px 12px; border-radius: 6px; font-size: 11.5px; line-height: 1.5; z-index: 99; box-shadow: 0 4px 18px rgba(0,0,0,0.28); max-width: 460px; }
   .subhdr { font-size: 10px; font-weight: 500; color: var(--muted); display: block; }
+  .legend-bar { font-size: 11.5px; color: var(--muted); padding: 4px 20px 8px; }
+  .legacy-banner { background: #fffbeb; color: #92400e; border: 1px solid #f59e0b; border-left: 4px solid #d97706; border-radius: 6px; padding: 8px 12px; margin-top: 4px; font-size: 12px; line-height: 1.45; }
 </style>
 </head>
 <body>
 <header>
-  <h1>NetCoS Interactive Sortable Heatmaps — Step 3 &amp; Step 7</h1>
-  <p>Click any column header to sort best-on-top (click again to reverse) &bull; Hover cells for exact stats</p>
+  <h1>NetCoS Interactive Sortable Heatmaps — Step 3, Step 7 &amp; TCGA IC50 ROC/AUC</h1>
+  <p>Click any column header to sort best-on-top (click again to reverse) &bull; Hover cells for exact stats &amp; CIs</p>
 </header>
 
 <div class="tabs" id="tabs">
   <button class="tab active" data-tab="s7">Step 7: TCGA IC50 (&rho; &amp; &Delta;&rho;)</button>
-  <button class="tab" data-tab="grid">Fig. 3 / Grid Search (All Post-11/05 Runs)</button>
-  <button class="tab" data-tab="s3_au">Step 3: AUROC &amp; Recall (MITHrIL + DEG)</button>
-  <button class="tab" data-tab="s3_pau">Step 3: Early-Recall pAUROC (MITHrIL + DEG)</button>
-  <button class="tab" data-tab="s3_pos_sh">Step 3: Positive Drugs — Shared (12)</button>
-  <button class="tab" data-tab="s3_pos_fu">Step 3: Positive Drugs — Full (22)</button>
+  <button class="tab" data-tab="t3_auc">TCGA IC50 ROC/AUC &amp; FDR</button>
+  <button class="tab" data-tab="s3_au" id="tab-s3-au">Step 3: Case-Study Approved Drugs AUCs</button>
+  <button class="tab" data-tab="s3_pau">Step 3: Early-Recall pAUROC</button>
+  <button class="tab" data-tab="s3_pos_sh" id="tab-pos-sh">Step 3: Positive Drugs — Shared</button>
+  <button class="tab" data-tab="s3_pos_fu" id="tab-pos-fu">Step 3: Positive Drugs — Full</button>
+  <button class="tab" data-tab="grid">Exploratory Grid Search (Legacy)</button>
 </div>
 
 <div class="controls" id="controls"></div>
+<div class="legend-bar" id="legend-bar"></div>
 <div class="wrap" id="table-wrap"></div>
 <div id="tooltip"></div>
 
 <script>
 const DATA = __DATA_JSON__;
 
+// Populate dynamic tab counts from loaded data.
+document.getElementById('tab-pos-sh').textContent =
+  `Step 3: Positive Drugs — Shared (${DATA.step3_pos.shared.drugs.length})`;
+document.getElementById('tab-pos-fu').textContent =
+  `Step 3: Positive Drugs — Full (${DATA.step3_pos.full.drugs.length})`;
+
 const state = {
   tab: 's7',
   search: '',
   s7_mode: 'r',        // 'r' or 'd'
-  s7_core: true,
+  s7_core: false,
+  s7_lmdis: false,
   s7_pin_ref: true,
   s7_fam: 'ALL',       // ALL, MITHrIL, DEG
+  t3_mode: 'b10',      // 'b10', 'bmed', 'db10', 'a'
+  t3_core: false,
+  t3_lmdis: false,
+  t3_pin_ref: true,
+  t3_fam: 'ALL',       // ALL, MITHrIL, DEG, BASELINE
   g_lmdis: 'ALL',      // ALL, TRUE, FALSE
   g_iccoll: 'ALL',     // ALL, median, best
   g_icscope: 'ALL',    // ALL, matched, all_lines
   g_fam: 'ALL',
   g_pin_ref: true,
   s3_univ: 'shared',   // shared, full
-  s3_unfilt: true,
-  s3_fam: 'ALL',
+  s3_fam: 'ALL',       // ALL, MITHrIL, DEG, BASELINE
+  s3_pin_base: false,
   sortCol: null,
   sortDir: 'desc',
 };
@@ -434,49 +915,91 @@ function fmtP(p) {
   if (p == null) return '—';
   return p < 0.001 ? p.toExponential(1) : p.toFixed(3);
 }
+function fmtF(v, d=3) {
+  return (v == null || Number.isNaN(v)) ? '—' : Number(v).toFixed(d);
+}
+function fmtCI(lo, hi, d=3) {
+  if (lo == null || hi == null) return '';
+  return ` [${Number(lo).toFixed(d)}, ${Number(hi).toFixed(d)}]`;
+}
 function sigStars(p) {
   if (p == null) return '';
   return p < 0.01 ? '**' : (p < 0.05 ? '*' : '');
 }
 
 const REP_DESC = {
-  BinChen2017_published: 'Original published SD5 sRGES scores from Chen et al. (2017, Nature Comms) — loaded verbatim, not recomputed.',
-  DEG__binchen_r: 'Differential expression (DEG) per-instance CS using Chen 2017\'s original R alphabetical-indexing offset assignment (binchen_r) and 58 CCLE cell lines.',
-  DEG: 'Differential expression (DEG) connectivity score (bin_chen, post-11/05/2026 sign convention).',
-  DEG_LM: 'Differential expression (DEG) restricted to the 978 LINCS landmark genes (TSR route only).',
-  mith: 'MITHrIL network-propagated gene perturbations across all 15,825 pathway network nodes.',
-  mith_LM: 'MITHrIL network-propagated gene perturbations restricted to the 763 LINCS landmark nodes.',
-  mith_pw: 'MITHrIL pathway-level accumulator scores across all 2,159 Reactome + KEGG pathways.',
-  mith_pw_filt: 'MITHrIL pathway-level accumulator scores across 2,073 filtered pathways (86 generic / high-level / >300-node pathways removed in Step 4).',
+  BinChen2017_published: 'Published Chen et al. (2017, Nat. Commun.) sRGES scores from lincs_cancer_sRGES.csv (authors\' data bundle) — loaded verbatim, not recomputed.',
+  DEG__binchen_r: 'Differential expression (DEG) per-instance CS using Chen 2017 R integer-index offset assignment (binchen_r).',
+  DEG: 'Differential expression (DEG) connectivity score (1-based bin_chen).',
+  DEG_LM: 'Differential expression (DEG) restricted to the 978 LINCS landmark genes at the CS stage (distinct from DEG on TSR profiles).',
+  DEG_sig: 'Significant-DEG disease signature (adj.p.value <= 0.05) scored against LINCS L1000 profiles (distinct from DEG on non-cancer case studies).',
+  mith: 'MITHrIL network-propagated gene perturbations across all pathway network nodes.',
+  mith_LM: 'MITHrIL network-propagated gene perturbations restricted to the LINCS landmark nodes.',
+  mith_pw: 'MITHrIL pathway-level accumulator scores across all Reactome + KEGG pathways.',
+  mith_pw_filt: 'MITHrIL pathway-level accumulator scores after removing global/overview and >300-node pathways.',
+  mith_sig: 'MITHrIL full-network perturbations filtered on both disease and drug sides to significant disease DEGs (adj.p.value <= 0.05).',
+  mith_LMdisease: 'MITHrIL node perturbations propagated from a landmark-restricted disease signature.',
+  mith_LM_LMdisease: 'MITHrIL landmark-node perturbations propagated from a landmark-restricted disease signature.',
+  mith_pw_LMdisease: 'MITHrIL pathway perturbations propagated from a landmark-restricted disease signature.',
+  baseline_depth: 'Trivial LINCS profiling-depth baseline (ranks drugs solely by number of LINCS instances or cell lines; no biological signature).',
+  baseline_n_instances_64lines: 'Trivial LINCS profiling-depth baseline: number of LINCS instances per drug across the 64 weighted cell lines (no expression data).',
+  baseline_n_instances_matched_line: 'Trivial LINCS profiling-depth baseline: number of LINCS instances per drug in the matched cancer cell line (no expression data).',
 };
 const COLL_DESC = {
   sRGES_published: 'Published Chen 2017 cell-line-weighted sRGES (lincs_cancer_sRGES.csv).',
-  wsRGES: '64-line disease-similarity-weighted sRGES across LINCS cell lines (58 CCLE + 6 HPA/GEO) with corrected dose/time offsets.',
-  sRGES: 'Unweighted sRGES across all 71 LINCS cell lines (equal weight = 1) with corrected dose/time offsets.',
-  sRGES_all: 'Unweighted sRGES across all 71 LINCS cell lines (equal weight = 1) with corrected dose/time offsets.',
-  topline_wsRGES: 'Similarity-weighted sRGES restricted to top-correlated cell lines above the random-pair median similarity cutoff.',
-  topline_sRGES: 'Unweighted sRGES restricted to top-correlated cell lines above the random-pair median similarity cutoff.',
-  srges: 'Matched validation-cell-line sRGES only (MCF7 for BRCA, HEPG2 for LIHC, HT29 for COAD).',
+  wsRGES: 'Disease-similarity-weighted sRGES across LINCS cell lines with corrected dose/time offsets.',
+  sRGES: 'Unweighted sRGES across all LINCS cell lines (equal weight = 1) with corrected dose/time offsets.',
+  sRGES_all: 'Unweighted sRGES across all LINCS cell lines (equal weight = 1) with corrected dose/time offsets.',
+  topline_wsRGES: 'Similarity-weighted sRGES restricted to cell lines above the median random correlation cutoff.',
+  topline_sRGES: 'Unweighted sRGES restricted to cell lines above the median random correlation cutoff.',
+  srges: 'Matched validation-cell-line sRGES (MCF7 for BRCA, HEPG2 for LIHC, HT29 for COAD), offsets estimated on that line.',
+  srges_71off: 'Matched validation-cell-line sRGES using dose/time offsets estimated across all 71 LINCS cell lines.',
   best: 'Most negative (strongest reversal) single-instance CS on the matched validation cell line.',
-  best_all: 'Most negative (strongest reversal) single-instance CS across all 71 LINCS cell lines.',
-  wsRGES_chen2017w: 'Weighted sRGES using Chen 2017\'s original CCLE cell-line correlation weights with corrected offsets.',
-  TSR: 'Transcriptome Signature Reversion (Koudijs 2023): drug signatures collapsed across LINCS instances via LMM BEFORE computing CS (pooled 6h/24h, ~3,221 drugs; no dose/time offsets).',
-};
-const PF_DESC = {
-  none: 'Unfiltered — keeps all LINCS instances / drugs regardless of CS permutation p-value.',
-  bh05f: 'BH-adjusted CS p <= 0.05 (from stored N=1,000 permutations), keeping dose/time offsets frozen from unfiltered instances.',
-  bh05: 'BH-adjusted CS p <= 0.05 (from stored N=1,000 permutations), rebuilding dose/time offsets on surviving instances.',
+  best_all: 'Most negative (strongest reversal) single-instance CS across all LINCS cell lines.',
+  wsRGES_chen2017w: 'Weighted sRGES using Chen 2017 published TCGA cell-line correlation weights with corrected offsets.',
+  TSR: 'Transcriptome Signature Reversion: drug signatures collapsed via LMM before computing CS (consensus profiles; no dose/time offsets).',
+  n_instances: 'LINCS profiling depth (instance count per drug); higher count = better predicted rank.',
+  n_instances_64lines: 'Number of LINCS instances per drug across the 64 weighted cell lines.',
+  n_instances_71lines: 'Number of LINCS instances per drug across all 71 LINCS cell lines.',
+  n_cell_lines: 'Number of distinct LINCS cell lines profiling each drug.',
 };
 
-function escAttr(s) {
-  return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
-function modelTip(label, rep, coll, pfilter, extra) {
-  let parts = [`<b>${label}</b>`];
-  if (REP_DESC[rep]) parts.push(`<b>Representation:</b> ${REP_DESC[rep]}`);
-  if (COLL_DESC[coll]) parts.push(`<b>Summarization:</b> ${COLL_DESC[coll]}`);
-  if (pfilter && PF_DESC[pfilter]) parts.push(`<b>CS p-filter:</b> ${PF_DESC[pfilter]}`);
-  if (extra) parts.push(`<b>Note:</b> ${extra}`);
+function escAttr(s) { return escHtml(s); }
+function escJsAttr(s) {
+  return String(s ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+let _tips = [];
+function regTip(html) {
+  const idx = _tips.length;
+  _tips.push(html);
+  return idx;
+}
+function showTipIdx(e, idx) {
+  showTip(e, _tips[idx] || '');
+}
+
+function modelTip(label, rep, coll, extra) {
+  let parts = [`<b>${escHtml(label)}</b>`];
+  if (REP_DESC[rep]) parts.push(`<b>Representation:</b> ${escHtml(REP_DESC[rep])}`);
+  if (COLL_DESC[coll]) parts.push(`<b>Summarization:</b> ${escHtml(COLL_DESC[coll])}`);
+  if (extra) parts.push(`<b>Note:</b> ${escHtml(extra)}`);
   return parts.join('<br>');
 }
 
@@ -489,10 +1012,11 @@ function showTip(e, html) {
 function moveTip(e) {
   const pad = 14;
   let x = e.clientX + pad, y = e.clientY + pad;
-  if (x + 310 > window.innerWidth) x = e.clientX - 310;
-  if (y + 140 > window.innerHeight) y = e.clientY - 120;
-  tt.style.left = x + 'px';
-  tt.style.top = y + 'px';
+  const r = tt.getBoundingClientRect();
+  if (x + r.width > window.innerWidth - 10) x = e.clientX - r.width - pad;
+  if (y + r.height > window.innerHeight - 10) y = e.clientY - r.height - pad;
+  tt.style.left = Math.max(8, x) + 'px';
+  tt.style.top = Math.max(8, y) + 'px';
 }
 function hideTip() { tt.style.display = 'none'; }
 
@@ -506,13 +1030,32 @@ function setSort(col, defaultDir) {
   renderTable();
 }
 
+function cmpVals(a, b, dir) {
+  const an = (a === null || a === undefined || Number.isNaN(a));
+  const bn = (b === null || b === undefined || Number.isNaN(b));
+  if (an && bn) return 0;
+  if (an) return 1;
+  if (bn) return -1;
+  return dir === 'desc' ? (b - a) : (a - b);
+}
+
+function famBadgeHtml(fam) {
+  if (fam === 'BASELINE') return '<span class="badge badge-base">BASELINE</span>';
+  if (fam === 'REF') return '<span class="badge badge-ref">REF</span>';
+  if (fam === 'DEG') return '<span class="badge badge-deg">DEG</span>';
+  return '<span class="badge badge-mith">MITHrIL</span>';
+}
+
 function renderControls() {
   const c = document.getElementById('controls');
+  const lb = document.getElementById('legend-bar');
   let html = '';
+  lb.innerHTML = '';
+
   if (state.tab === 's7') {
     html += `<div class="ctrl-group">
       <button class="btn ${state.s7_mode==='r'?'active':''}" onclick="state.s7_mode='r';render()">Absolute &rho;</button>
-      <button class="btn ${state.s7_mode==='d'?'active':''}" onclick="state.s7_mode='d';render()">&Delta;&rho; vs Bin Chen</button>
+      <button class="btn ${state.s7_mode==='d'?'active':''}" onclick="state.s7_mode='d';render()">&Delta;&rho; vs Bin Chen (paired)</button>
     </div>`;
     html += `<div class="ctrl-group">
       <button class="btn ${state.s7_fam==='ALL'?'active':''}" onclick="state.s7_fam='ALL';render()">All</button>
@@ -523,8 +1066,46 @@ function renderControls() {
       <label><input type="checkbox" ${state.s7_core?'checked':''} onchange="state.s7_core=this.checked;render()"> Core summaries only</label>
     </div>`;
     html += `<div class="ctrl-group">
+      <label><input type="checkbox" ${state.s7_lmdis?'checked':''} onchange="state.s7_lmdis=this.checked;render()"> Include LMdisease</label>
+    </div>`;
+    html += `<div class="ctrl-group">
       <label><input type="checkbox" ${state.s7_pin_ref?'checked':''} onchange="state.s7_pin_ref=this.checked;render()"> Pin Bin Chen ref at top</label>
     </div>`;
+    if (state.s7_mode === 'd') {
+      lb.textContent = 'Paired Δρ vs published Chen 2017 sRGES (delta_r_vs_binchen, computed on the exact n_shared_binchen drugs shared between each model and Chen 2017; bootstrap 95% CI in tooltip). Positive = model beats Chen 2017 on the same shared drugs. LMdisease rows from step7d have no paired Δρ (—).';
+    } else {
+      lb.textContent = 'Stars: * p < 0.05, ** p < 0.01 (Spearman rank correlation against drug IC50; 95% CI in tooltip). Toggle "Include LMdisease" to view landmark-disease MITHrIL models from step7d.';
+    }
+  } else if (state.tab === 't3_auc') {
+    html += `<div class="ctrl-group">
+      <button class="btn ${state.t3_mode==='b10'?'active':''}" onclick="state.t3_mode='b10';render()">B1: ROC AUC (10 &mu;M)</button>
+      <button class="btn ${state.t3_mode==='bmed'?'active':''}" onclick="state.t3_mode='bmed';render()">B2: ROC AUC (median)</button>
+      <button class="btn ${state.t3_mode==='db10'?'active':''}" onclick="state.t3_mode='db10';render()">&Delta;AUC vs baseline (10 &mu;M)</button>
+      <button class="btn ${state.t3_mode==='a'?'active':''}" onclick="state.t3_mode='a';render()">Formulation A: AUC<sub>A</sub></button>
+    </div>`;
+    html += `<div class="ctrl-group">
+      <button class="btn ${state.t3_fam==='ALL'?'active':''}" onclick="state.t3_fam='ALL';render()">All</button>
+      <button class="btn ${state.t3_fam==='MITHrIL'?'active':''}" onclick="state.t3_fam='MITHrIL';render()">MITHrIL</button>
+      <button class="btn ${state.t3_fam==='DEG'?'active':''}" onclick="state.t3_fam='DEG';render()">DEG</button>
+      <button class="btn ${state.t3_fam==='BASELINE'?'active':''}" onclick="state.t3_fam='BASELINE';render()">Baselines</button>
+    </div>`;
+    html += `<div class="ctrl-group">
+      <label><input type="checkbox" ${state.t3_core?'checked':''} onchange="state.t3_core=this.checked;render()"> Core summaries only</label>
+    </div>`;
+    html += `<div class="ctrl-group">
+      <label><input type="checkbox" ${state.t3_lmdis?'checked':''} onchange="state.t3_lmdis=this.checked;render()"> Include LMdisease</label>
+    </div>`;
+    html += `<div class="ctrl-group">
+      <label><input type="checkbox" ${state.t3_pin_ref?'checked':''} onchange="state.t3_pin_ref=this.checked;render()"> Pin ref &amp; baselines</label>
+    </div>`;
+    if (state.t3_mode === 'a') {
+      lb.innerHTML = 'Formulation A: drug active class = CS &lt; 0, ranked by &minus;IC50. Dimmed cells marked <b>&dagger;</b> have minority class &lt; 10 (<code>low_minority_class</code>); <code>1 cls</code> = single class.';
+    } else if (state.t3_mode === 'db10') {
+      const nDb = DATA.task3_auc.meta ? DATA.task3_auc.meta.n_db10_cells : '';
+      lb.textContent = `ΔAUC vs matched n_instances baseline at IC50 <= 10 µM (paired bootstrap 95% CI in tooltip; positive = model beats profiling-depth baseline). The baseline row displays the full-panel baseline AUC as reference while each model's ΔAUC is paired on the drugs shared between that model and its matched baseline. ΔAUC is computed for the core model grid (${nDb} cells; non-core collapses, binchen_r, and LMdisease rows show —).`;
+    } else {
+      lb.textContent = 'Formulation B: drug active class = IC50 <= cutoff (10 µM or panel median), ranked by −CS. Baselines rank solely by LINCS instance count (n_instances).';
+    }
   } else if (state.tab === 'grid') {
     html += `<div class="ctrl-group">
       <button class="btn ${state.g_lmdis==='ALL'?'active':''}" onclick="state.g_lmdis='ALL';render()">All Dis</button>
@@ -549,41 +1130,40 @@ function renderControls() {
     html += `<div class="ctrl-group">
       <label><input type="checkbox" ${state.g_pin_ref?'checked':''} onchange="state.g_pin_ref=this.checked;render()"> Pin Fig. 3/4 refs</label>
     </div>`;
+    lb.innerHTML = '<div class="legacy-banner"><strong>Exploratory Grid Search (legacy rank convention; superseded by Step 7)</strong> &mdash; These May/Nov 2026 grid-search runs pre-date the current 1-based rank convention and are retained for exploratory comparison only; use the <em>Step 7</em> and <em>TCGA IC50 ROC/AUC</em> tabs for current results.</div>';
   } else {
+    const mSh = DATA.step3_meta.shared;
+    const mFu = DATA.step3_meta.full;
     if (state.tab === 's3_au' || state.tab === 's3_pau') {
       html += `<div class="ctrl-group">
-        <button class="btn ${state.s3_univ==='shared'?'active':''}" onclick="state.s3_univ='shared';render()">Shared (3,077 drugs, 12 pos)</button>
-        <button class="btn ${state.s3_univ==='full'?'active':''}" onclick="state.s3_univ='full';render()">Full (12,438 / 3,221 drugs)</button>
+        <button class="btn ${state.s3_univ==='shared'?'active':''}" onclick="state.s3_univ='shared';render()">Shared (${mSh.n_positives} pos, ${mSh.n_variants} variants)</button>
+        <button class="btn ${state.s3_univ==='full'?'active':''}" onclick="state.s3_univ='full';render()">Full (${mFu.n_positives} pos, ${mFu.n_variants} variants)</button>
       </div>`;
     }
     html += `<div class="ctrl-group">
-      <button class="btn ${state.s3_fam==='ALL'?'active':''}" onclick="state.s3_fam='ALL';render()">All (MITHrIL + DEG)</button>
-      <button class="btn ${state.s3_fam==='MITHrIL'?'active':''}" onclick="state.s3_fam='MITHrIL';render()">MITHrIL only</button>
-      <button class="btn ${state.s3_fam==='DEG'?'active':''}" onclick="state.s3_fam='DEG';render()">DEG only</button>
+      <button class="btn ${state.s3_fam==='ALL'?'active':''}" onclick="state.s3_fam='ALL';render()">All</button>
+      <button class="btn ${state.s3_fam==='MITHrIL'?'active':''}" onclick="state.s3_fam='MITHrIL';render()">MITHrIL</button>
+      <button class="btn ${state.s3_fam==='DEG'?'active':''}" onclick="state.s3_fam='DEG';render()">DEG</button>
+      <button class="btn ${state.s3_fam==='BASELINE'?'active':''}" onclick="state.s3_fam='BASELINE';render()">Baselines</button>
     </div>`;
     html += `<div class="ctrl-group">
-      <label><input type="checkbox" ${state.s3_unfilt?'checked':''} onchange="state.s3_unfilt=this.checked;render()"> Unfiltered (none) only</label>
+      <label><input type="checkbox" ${state.s3_pin_base?'checked':''} onchange="state.s3_pin_base=this.checked;render()"> Pin depth baselines at top</label>
     </div>`;
+    if (state.tab === 's3_au') {
+      lb.textContent = 'Unified Step 3 table: all representations × collapses plus trivial LINCS profiling-depth baselines (BASELINE rows). Depth LR p = nested logistic regression likelihood-ratio test adding −score on top of log(1 + n_instances_71lines).';
+    }
   }
-  html += `<input type="text" id="searchBox" placeholder="Filter models (e.g. wsRGES, TSR, pw_filt)..." value="${state.search.replace(/"/g,'&quot;')}" oninput="state.search=this.value;renderTable()" />`;
+  html += `<input type="text" id="searchBox" placeholder="Filter models (e.g. DEG_sig, mith_sig, TSR, baseline)..." value="${escAttr(state.search)}" oninput="state.search=this.value;renderTable()" />`;
   html += `<button class="btn" onclick="state.sortCol=null;state.search='';render()">Reset</button>`;
   html += `<span class="hint">Click any column header to sort</span>`;
   c.innerHTML = html;
-}
-
-function cmpVals(a, b, dir) {
-  const an = (a === null || a === undefined || Number.isNaN(a));
-  const bn = (b === null || b === undefined || Number.isNaN(b));
-  if (an && bn) return 0;
-  if (an) return 1;  // always push missing to bottom
-  if (bn) return -1;
-  return dir === 'desc' ? (b - a) : (a - b);
 }
 
 function renderStep7() {
   const { panels, rows } = DATA.step7;
   const q = state.search.trim().toLowerCase();
   let filtered = rows.filter(r => {
+    if (r.is_lmdis && !state.s7_lmdis) return false;
     if (r.is_ref) return true;
     if (state.s7_core && !r.is_core) return false;
     if (state.s7_fam !== 'ALL' && r.family !== state.s7_fam) return false;
@@ -614,33 +1194,164 @@ function renderStep7() {
   for (const p of panels) {
     const isS = state.sortCol === p.id;
     const parts = p.label.split(' / ');
-    html += `<th class="${isS?'sorted':''}" onclick="setSort('${p.id}','desc')">${parts[0]}<span class="subhdr">${parts[1]||''}</span>${isS?`<span class="arrow">${state.sortDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
+    html += `<th class="${isS?'sorted':''}" onclick="setSort('${escJsAttr(p.id)}','desc')">${escHtml(parts[0])}<span class="subhdr">${escHtml(parts[1]||'')}</span>${isS?`<span class="arrow">${state.sortDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
   }
   html += `</tr></thead><tbody>`;
 
   for (const r of allRows) {
-    const badge = r.tag ? `<span class="badge ${r.is_ref?'badge-ref':(r.tag==='STEP3 PICK'?'badge-pick':'badge-top')}">${r.tag}</span>` : '';
-    const extra = r.tag === 'STEP3 PICK' ? 'Pre-specified Step 3 MITHrIL selection highlight.' : (r.tag === 'STEP3 TOP AU' ? 'Highest AUROC across all 3 aggregations in Step 3.' : '');
-    const mtip = escAttr(modelTip(r.label, r.config, r.collapse, null, extra));
-    html += `<tr class="${r.is_ref?'ref-row':''}"><td onmouseenter="showTip(event, '${mtip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${r.label}${badge}</td>`;
+    const badge = r.tag ? `<span class="badge ${r.is_ref?'badge-ref':(r.tag==='STEP3 PICK'?'badge-pick':'badge-top')}">${escHtml(r.tag)}</span>` : '';
+    const extra = r.tag === 'STEP3 PICK' ? 'Pre-specified Step 3 shared-universe selection highlight.' : (r.tag === 'STEP3 TOP AU' ? 'Top shared-universe per-disease AUROC in Step 3.' : (r.is_lmdis ? 'Landmark-disease MITHrIL model from step7d (drug_class=all).' : ''));
+    const mtipIdx = regTip(modelTip(r.label, r.config, r.collapse, extra));
+    html += `<tr class="${r.is_ref?'ref-row':''}"><td onmouseenter="showTipIdx(event, ${mtipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(r.label)}${badge}</td>`;
     for (const p of panels) {
       const cell = r.cells[p.id];
       if (!cell || cell.r === null) {
         html += `<td class="cell-na">—</td>`;
         continue;
       }
-      const refLine = (!r.is_ref && cell.ref_r != null)
-        ? `<br>&Delta;&rho; vs Bin Chen: <b>${cell.d>=0?'+':''}${cell.d.toFixed(3)}</b> (Bin Chen &rho; = ${cell.ref_r.toFixed(3)}, n = ${cell.ref_n})`
-        : '';
-      const tip = escAttr(`<b>${r.label}</b><br>${p.label}<br><b>Spearman &rho;:</b> ${cell.r.toFixed(3)} (p = ${fmtP(cell.p)})<br><b>Number of drugs:</b> n = ${cell.n}${refLine}`);
+      let refLine = '';
+      if (!r.is_ref && cell.d != null) {
+        const sgn = cell.d >= 0 ? '+' : '';
+        const ciStr = (cell.d_lo != null && cell.d_hi != null) ? ` [95% CI ${fmtF(cell.d_lo, 3)}, ${fmtF(cell.d_hi, 3)}]` : '';
+        refLine = `<br><b>&Delta;&rho; (paired, n=${cell.n_sh}):</b> ${sgn}${cell.d.toFixed(3)}${ciStr}`
+          + `<br><b>Bin Chen &rho; on same shared drugs:</b> ${fmtF(cell.bc_sh, 3)} (n = ${cell.n_sh})`;
+      } else if (!r.is_ref && r.is_lmdis) {
+        refLine = `<br><b>&Delta;&rho; vs Bin Chen:</b> not computed for LMdisease (step7d)`;
+      }
+      const rCi = fmtCI(cell.r_lo, cell.r_hi, 3);
+      const tipIdx = regTip(`<b>${escHtml(r.label)}</b><br>${escHtml(p.label)}<br><b>Spearman &rho;:</b> ${cell.r.toFixed(3)}${rCi} (p = ${fmtP(cell.p)})<br><b>Number of drugs:</b> n = ${cell.n}${refLine}`);
       if (state.s7_mode === 'd' && r.is_ref) {
-        html += `<td class="cell-refband" onmouseenter="showTip(event, '${tip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.r.toFixed(2)}${sigStars(cell.p)}</td>`;
+        html += `<td class="cell-refband" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.r.toFixed(2)}${sigStars(cell.p)}</td>`;
       } else if (state.s7_mode === 'r') {
         const st = colorScale(cell.r, -0.5, 0.7, RDBU_R);
-        html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTip(event, '${tip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.r.toFixed(2)}${sigStars(cell.p)}</td>`;
+        html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.r.toFixed(2)}${sigStars(cell.p)}</td>`;
+      } else if (cell.d == null) {
+        html += `<td class="cell-na" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">—</td>`;
       } else {
         const st = colorScale(cell.d, -0.45, 0.45, BRBG);
-        html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTip(event, '${tip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.d>=0?'+':''}${cell.d.toFixed(2)}</td>`;
+        html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.d>=0?'+':''}${cell.d.toFixed(2)}</td>`;
+      }
+    }
+    html += `</tr>`;
+  }
+  html += `</tbody></table>`;
+  document.getElementById('table-wrap').innerHTML = html;
+}
+
+function renderTask3Auc() {
+  const { panels, rows } = DATA.task3_auc;
+  const q = state.search.trim().toLowerCase();
+  let filtered = rows.filter(r => {
+    if (r.is_lmdis && !state.t3_lmdis) return false;
+    if (r.is_ref || r.is_baseline) {
+      if (state.t3_fam === 'BASELINE') return r.is_baseline && (!q || r.label.toLowerCase().includes(q));
+      if (q && !r.label.toLowerCase().includes(q) && !state.t3_pin_ref) return false;
+      return true;
+    }
+    if (state.t3_core && !r.is_core) return false;
+    if (state.t3_fam !== 'ALL' && r.family !== state.t3_fam) return false;
+    if (q && !r.label.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const pinnedRows = state.t3_pin_ref ? filtered.filter(r => r.is_ref || r.is_baseline) : [];
+  let bodyRows = state.t3_pin_ref ? filtered.filter(r => !r.is_ref && !r.is_baseline) : filtered.slice();
+
+  const key = state.t3_mode; // 'b10', 'bmed', 'db10', 'a'
+  const activeSort = state.sortCol || 'BRCA_LumA__MCF7__SD8';
+  const activeDir = state.sortCol ? state.sortDir : 'desc';
+
+  if (activeSort === '__label') {
+    bodyRows.sort((a, b) => activeDir === 'asc' ? a.label.localeCompare(b.label) : b.label.localeCompare(a.label));
+  } else {
+    bodyRows.sort((a, b) => {
+      const ca = a.cells[activeSort], cb = b.cells[activeSort];
+      const av = ca ? ca[key] : null;
+      const bv = cb ? cb[key] : null;
+      return cmpVals(av, bv, activeDir);
+    });
+  }
+  const allRows = [...pinnedRows, ...bodyRows];
+
+  let html = `<table><thead><tr>`;
+  html += `<th class="${activeSort==='__label'?'sorted':''}" onclick="setSort('__label','asc')">Model (${allRows.length})${activeSort==='__label'?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
+  for (const p of panels) {
+    const isS = activeSort === p.id;
+    const parts = p.label.split(' / ');
+    html += `<th class="${isS?'sorted':''}" onclick="setSort('${escJsAttr(p.id)}','desc')">${escHtml(parts[0])}<span class="subhdr">${escHtml(parts[1]||'')}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
+  }
+  html += `</tr></thead><tbody>`;
+
+  for (const r of allRows) {
+    const rowCls = r.is_ref ? 'ref-row' : (r.is_baseline ? 'base-row' : '');
+    let badge = '';
+    if (r.is_baseline) badge = '<span class="badge badge-base">BASELINE</span>';
+    else if (r.is_ref) badge = '<span class="badge badge-ref">REF</span>';
+    else {
+      badge = famBadgeHtml(r.family);
+      if (r.tag) badge += `<span class="badge ${r.tag==='STEP3 PICK'?'badge-pick':'badge-top'}">${escHtml(r.tag)}</span>`;
+    }
+    const mtipIdx = regTip(modelTip(r.label, r.config, r.collapse, ''));
+    html += `<tr class="${rowCls}"><td onmouseenter="showTipIdx(event, ${mtipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(r.label)}${badge}</td>`;
+
+    for (const p of panels) {
+      const c = r.cells[p.id];
+      if (!c) {
+        html += `<td class="cell-na">—</td>`;
+        continue;
+      }
+
+      // Build comprehensive hover tooltip with every required Task 3 metric.
+      let tLines = [
+        `<b>${escHtml(r.label)}</b><br>${escHtml(p.label)}`,
+        `<b>n_drugs:</b> ${c.n} (${c.n_act10 != null ? c.n_act10 + ' active ≤ 10 µM' : '—'}; panel median IC50 = ${c.med_ic50 != null ? Number(c.med_ic50).toLocaleString('en-US') + ' nM' : '—'})`,
+        `<b>ROC AUC (10 µM):</b> ${fmtF(c.b10, 3)}${fmtCI(c.b10_lo, c.b10_hi, 3)} | <b>PR AUC:</b> ${fmtF(c.pr10, 3)}`,
+        `<b>ROC AUC (median):</b> ${fmtF(c.bmed, 3)}${fmtCI(c.bmed_lo, c.bmed_hi, 3)} | <b>PR AUC:</b> ${fmtF(c.prmed, 3)}`,
+      ];
+      if (!r.is_baseline && c.db10 != null) {
+        const sgn = c.db10 >= 0 ? '+' : '';
+        tLines.push(`<b>&Delta;AUC vs matched baseline (10 µM):</b> ${sgn}${fmtF(c.db10, 3)}${fmtCI(c.db10_lo, c.db10_hi, 3)} (${escHtml(c.db_name || 'baseline')})`);
+      }
+      if (!r.is_baseline && (c.lr10_daic != null || c.lr10_p != null)) {
+        tLines.push(`<b>Nested LR (10 µM):</b> &Delta;AIC = ${fmtF(c.lr10_daic, 2)}, p = ${fmtP(c.lr10_p)}`);
+      }
+      if (!r.is_baseline) {
+        tLines.push(`<b>Repurposing FDR P(IC50 &gt; 10 µM | CS &lt; 0):</b> ${fmtF(c.rfdr10, 3)}`);
+        tLines.push(`<b>FDR<sub>A</sub> P(CS &ge; 0 | IC50 &le; 10 µM):</b> ${fmtF(c.fdra10, 3)}`);
+        const aNote = c.a_st ? ` (${escHtml(c.a_st)}, n<sub>CS&lt;0</sub>=${c.n_neg}, n<sub>CS&ge;0</sub>=${c.n_pos})` : '';
+        tLines.push(`<b>Formulation A AUC<sub>A</sub>:</b> ${fmtF(c.a, 3)}${fmtCI(c.a_lo, c.a_hi, 3)}${aNote}`);
+      }
+      const tipIdx = regTip(tLines.join('<br>'));
+
+      if (key === 'a') {
+        if (r.is_baseline) {
+          html += `<td class="cell-na" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">—</td>`;
+        } else if (c.a_st === 'single_class' || c.a == null) {
+          html += `<td class="cell-na cell-dim" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">1 cls</td>`;
+        } else {
+          const st = colorScale(c.a, 0.30, 0.85, VIRIDIS);
+          const low = c.a_st === 'low_minority_class';
+          const cls = low ? 'cell-dim' : '';
+          html += `<td class="${cls}" style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${c.a.toFixed(2)}${low ? '&dagger;' : ''}</td>`;
+        }
+      } else if (key === 'db10') {
+        if (r.is_baseline) {
+          html += `<td class="cell-baseband" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${fmtF(c.b10, 2)} (ref)</td>`;
+        } else if (c.db10 == null) {
+          html += `<td class="cell-na" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">—</td>`;
+        } else {
+          const st = colorScale(c.db10, -0.35, 0.35, BRBG);
+          html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${c.db10>=0?'+':''}${c.db10.toFixed(2)}</td>`;
+        }
+      } else {
+        const val = c[key];
+        if (val == null) {
+          html += `<td class="cell-na" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">—</td>`;
+        } else {
+          const st = colorScale(val, 0.35, 0.85, VIRIDIS);
+          const pVal = key === 'b10' ? c.p10 : c.pmed;
+          html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${val.toFixed(2)}${sigStars(pVal)}</td>`;
+        }
       }
     }
     html += `</tr>`;
@@ -652,31 +1363,30 @@ function renderStep7() {
 function renderStep3Summary(mode) {
   const rows0 = DATA.step3_summary[state.s3_univ];
   const q = state.search.trim().toLowerCase();
-  let rows = rows0.filter(r => {
-    if (state.s3_unfilt && r.pfilter !== 'none') return false;
+  let filtered = rows0.filter(r => {
     if (state.s3_fam !== 'ALL' && r.family !== state.s3_fam) return false;
     if (q && !r.label.toLowerCase().includes(q)) return false;
     return true;
   });
 
   const cols = mode === 'au' ? [
-    { id: 'au_pd', label: 'per_disease', sub: 'AUROC', dir: 'desc', min: 0, max: 1, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
-    { id: 'au_pp', label: 'per_positive', sub: 'AUROC', dir: 'desc', min: 0, max: 1, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
-    { id: 'au_pr', label: 'pooled_raw', sub: 'AUROC', dir: 'desc', min: 0, max: 1, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
-    { id: 'au_asthma', label: 'Asthma', sub: 'AUROC', dir: 'desc', min: 0, max: 1, stops: VIRIDIS, fmt: v=>v.toFixed(2) },
-    { id: 'au_ipf', label: 'IPF', sub: 'AUROC', dir: 'desc', min: 0, max: 1, stops: VIRIDIS, fmt: v=>v.toFixed(2) },
-    { id: 'au_als', label: 'ALS', sub: 'AUROC', dir: 'desc', min: 0, max: 1, stops: VIRIDIS, fmt: v=>v.toFixed(2) },
-    { id: 'rec5_pd', label: 'Rec@5%', sub: 'per_dis', dir: 'desc', min: 0, max: 0.5, stops: YLGNBU, fmt: v=>v.toFixed(2) },
-    { id: 'rec10_pd', label: 'Rec@10%', sub: 'per_dis', dir: 'desc', min: 0, max: 0.5, stops: YLGNBU, fmt: v=>v.toFixed(2) },
-    { id: 'rec10_pp', label: 'Rec@10%', sub: 'per_pos', dir: 'desc', min: 0, max: 0.5, stops: YLGNBU, fmt: v=>v.toFixed(2) },
-    { id: 'med_pd', label: 'Med. pct.', sub: 'low=best', dir: 'asc', min: 0, max: 100, stops: VIRIDIS, inv: true, fmt: v=>v.toFixed(1) },
+    { id: 'au_pd', label: 'per_disease', sub: 'AUROC', dir: 'desc', min: 0.2, max: 0.9, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'au_pp', label: 'per_positive', sub: 'AUROC', dir: 'desc', min: 0.2, max: 0.9, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'au_pr', label: 'pooled_raw', sub: 'AUROC', dir: 'desc', min: 0.2, max: 0.9, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'pau_pd', label: 'pAUROC@10%', sub: 'per_dis', dir: 'desc', min: 0, max: 0.35, stops: YLGNBU, fmt: v=>v.toFixed(3) },
+    { id: 'auprc_x_pd', label: 'AUPRC/prev', sub: '× fold', dir: 'desc', min: 0, max: 25, stops: YLGNBU, fmt: v=>v.toFixed(2)+'×' },
+    { id: 'dc_lr_p', label: 'Depth LR p', sub: 'low=sig', dir: 'asc', min: 0, max: 1, stops: YLGNBU, inv: true, fmt: v=>fmtP(v) },
+    { id: 'au_asthma', label: 'Asthma', sub: 'AUROC', dir: 'desc', min: 0.1, max: 0.95, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'au_ipf', label: 'IPF', sub: 'AUROC', dir: 'desc', min: 0.1, max: 0.95, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'au_als', label: 'ALS', sub: 'AUROC', dir: 'desc', min: 0.1, max: 0.95, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
   ] : [
-    { id: 'pau_pd', label: 'per_disease', sub: 'pAUROC', dir: 'desc', min: 0, max: 0.35, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
-    { id: 'pau_pp', label: 'per_positive', sub: 'pAUROC', dir: 'desc', min: 0, max: 0.35, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
-    { id: 'pau_pr', label: 'pooled_raw', sub: 'pAUROC', dir: 'desc', min: 0, max: 0.20, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
-    { id: 'pau_asthma', label: 'Asthma', sub: 'pAUROC', dir: 'desc', min: 0, max: 0.5, stops: VIRIDIS, fmt: v=>v.toFixed(2) },
-    { id: 'pau_ipf', label: 'IPF', sub: 'pAUROC', dir: 'desc', min: 0, max: 0.5, stops: VIRIDIS, fmt: v=>v.toFixed(2) },
-    { id: 'pau_als', label: 'ALS', sub: 'pAUROC', dir: 'desc', min: 0, max: 1.0, stops: VIRIDIS, fmt: v=>v.toFixed(2) },
+    { id: 'pau_pd', label: 'per_disease', sub: 'pAUROC@10%', dir: 'desc', min: 0, max: 0.35, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'pau_pp', label: 'per_positive', sub: 'pAUROC@10%', dir: 'desc', min: 0, max: 0.35, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'pau_pr', label: 'pooled_raw', sub: 'pAUROC@10%', dir: 'desc', min: 0, max: 0.25, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'auprc_x_pd', label: 'AUPRC/prev', sub: '× fold', dir: 'desc', min: 0, max: 25, stops: YLGNBU, fmt: v=>v.toFixed(2)+'×' },
+    { id: 'pau_asthma', label: 'Asthma', sub: 'pAUROC@10%', dir: 'desc', min: 0, max: 0.5, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'pau_ipf', label: 'IPF', sub: 'pAUROC@10%', dir: 'desc', min: 0, max: 0.5, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
+    { id: 'pau_als', label: 'ALS', sub: 'pAUROC@10%', dir: 'desc', min: 0, max: 1.0, stops: VIRIDIS, fmt: v=>v.toFixed(3) },
     { id: 'med_asthma', label: 'Asthma', sub: 'med pct', dir: 'asc', min: 0, max: 100, stops: VIRIDIS, inv: true, fmt: v=>v.toFixed(1) },
     { id: 'med_ipf', label: 'IPF', sub: 'med pct', dir: 'asc', min: 0, max: 100, stops: VIRIDIS, inv: true, fmt: v=>v.toFixed(1) },
     { id: 'med_als', label: 'ALS', sub: 'med pct', dir: 'asc', min: 0, max: 100, stops: VIRIDIS, inv: true, fmt: v=>v.toFixed(1) },
@@ -684,35 +1394,74 @@ function renderStep3Summary(mode) {
 
   const activeSort = state.sortCol || (mode === 'au' ? 'au_pd' : 'pau_pd');
   const activeDir = state.sortCol ? state.sortDir : 'desc';
+
+  const pinRows = state.s3_pin_base ? filtered.filter(r => r.is_baseline) : [];
+  let bodyRows = state.s3_pin_base ? filtered.filter(r => !r.is_baseline) : filtered.slice();
+
   if (activeSort === '__label') {
-    rows.sort((a, b) => activeDir === 'asc' ? a.label.localeCompare(b.label) : b.label.localeCompare(a.label));
+    bodyRows.sort((a, b) => activeDir === 'asc' ? a.label.localeCompare(b.label) : b.label.localeCompare(a.label));
   } else {
-    rows.sort((a, b) => cmpVals(a[activeSort], b[activeSort], activeDir));
+    bodyRows.sort((a, b) => cmpVals(a[activeSort], b[activeSort], activeDir));
   }
+  const rows = [...pinRows, ...bodyRows];
 
   let html = `<table><thead><tr>`;
   html += `<th class="${activeSort==='__label'?'sorted':''}" onclick="setSort('__label','asc')">Variant (${rows.length})${activeSort==='__label'?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
   for (const col of cols) {
     const isS = activeSort === col.id;
-    html += `<th class="${isS?'sorted':''}" onclick="setSort('${col.id}','${col.dir}')">${col.label}<span class="subhdr">${col.sub}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
+    html += `<th class="${isS?'sorted':''}" onclick="setSort('${escJsAttr(col.id)}','${escJsAttr(col.dir)}')">${escHtml(col.label)}<span class="subhdr">${escHtml(col.sub)}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
   }
   html += `</tr></thead><tbody>`;
 
   for (const r of rows) {
-    const famBadge = `<span class="badge ${r.family==='DEG'?'badge-deg':'badge-mith'}">${r.family}</span>`;
-    const tagBadge = r.tag ? `<span class="badge ${r.tag==='SELECTED'?'badge-pick':'badge-top'}">${r.tag}</span>` : '';
-    const mtip = escAttr(modelTip(r.label, r.rep, r.summ, r.pfilter, ''));
-    html += `<tr><td onmouseenter="showTip(event, '${mtip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${r.label}${famBadge}${tagBadge}</td>`;
+    const rowCls = r.is_baseline ? 'base-row' : '';
+    const fBadge = famBadgeHtml(r.family);
+    const tagBadge = (!r.is_baseline && r.tag) ? `<span class="badge ${r.tag==='STEP3 PICK'?'badge-pick':'badge-top'}">${escHtml(r.tag)}</span>` : '';
+    let extra = '';
+    if (r.is_baseline) extra = 'Profiling-depth trivial baseline.';
+    else if (r.tag === 'STEP3 PICK') extra = `Pre-specified Step 3 selection highlight (${state.s3_univ} universe).`;
+    else if (r.tag === 'STEP3 TOP AU') extra = `Highest per-disease AUROC in the ${state.s3_univ} universe.`;
+    else if (r.eligible === false) extra = 'Ineligible under positive-coverage filter.';
+    const mtipIdx = regTip(modelTip(r.label, r.rep, r.summ, extra));
+    html += `<tr class="${rowCls}"><td onmouseenter="showTipIdx(event, ${mtipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(r.label)}${fBadge}${tagBadge}</td>`;
+
     for (const col of cols) {
       const v = r[col.id];
       if (v === null || v === undefined) {
         html += `<td class="cell-na">—</td>`;
         continue;
       }
-      const st = colorScale(v, col.min, col.max, col.stops, !!col.inv);
-      const pExtra = col.id === 'au_pd' ? `<br>Random-pos p = ${fmtP(r.au_pd_p)}` : (col.id === 'pau_pd' ? `<br>Random-pos p = ${fmtP(r.pau_pd_p)}` : '');
-      const tip = `<b>${r.label}</b> (${state.s3_univ})<br>${col.label} ${col.sub}: <b>${col.fmt(v)}</b>${pExtra}`;
-      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTip(event, '${tip.replace(/'/g,"\\'")}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${col.fmt(v)}</td>`;
+      let st;
+      if (col.id === 'dc_lr_p') {
+        const logp = Math.min(4, -Math.log10(Math.max(v, 1e-6)));
+        st = colorScale(logp, 0, 3.0, YLGNBU, false);
+      } else {
+        st = colorScale(v, col.min, col.max, col.stops, !!col.inv);
+      }
+      let extraLines = [];
+      if (col.id === 'au_pd') {
+        extraLines.push(`Random-positives p = ${fmtP(r.au_pd_p)}`);
+        extraLines.push(`Recall@5% = ${fmtF(r.rec5_pd, 3)}, Recall@10% = ${fmtF(r.rec10_pd, 3)}, Med. pct = ${fmtF(r.med_pd, 1)}%`);
+      } else if (col.id === 'pau_pd') {
+        extraLines.push(`Random-positives p = ${fmtP(r.pau_pd_p)}, jackknife SE = ${fmtF(r.pau_pd_se, 3)}`);
+      } else if (col.id === 'auprc_x_pd') {
+        extraLines.push(`Raw AUPRC (per_disease) = ${fmtF(r.auprc_pd, 4)}`);
+      } else if (col.id === 'dc_lr_p') {
+        extraLines.push(`Nested LR &Delta;AIC (full &minus; null) = ${fmtF(r.dc_daic, 2)}`);
+        extraLines.push(`Depth-stratified perm excess AUROC = ${r.dc_perm_ex != null ? (r.dc_perm_ex>=0?'+':'')+r.dc_perm_ex.toFixed(3) : '—'} (p = ${fmtP(r.dc_perm_p)})`);
+        extraLines.push(`Spearman &rho;(score, n_instances_71lines) = ${fmtF(r.dc_rho, 3)}`);
+      } else if (col.id.endsWith('_asthma')) {
+        extraLines.push(`Asthma: AUROC=${fmtF(r.au_asthma, 3)}, pAUROC@10%=${fmtF(r.pau_asthma, 3)}, AUPRC=${fmtF(r.auprc_asthma, 4)} (${fmtF(r.auprcx_asthma, 2)}×)`);
+        extraLines.push(`Med. pct=${fmtF(r.med_asthma, 1)}% | n_pos=${r.npos_asthma}, n_neg=${r.nneg_asthma}`);
+      } else if (col.id.endsWith('_ipf')) {
+        extraLines.push(`IPF: AUROC=${fmtF(r.au_ipf, 3)}, pAUROC@10%=${fmtF(r.pau_ipf, 3)}, AUPRC=${fmtF(r.auprc_ipf, 4)} (${fmtF(r.auprcx_ipf, 2)}×)`);
+        extraLines.push(`Med. pct=${fmtF(r.med_ipf, 1)}% | n_pos=${r.npos_ipf}, n_neg=${r.nneg_ipf}`);
+      } else if (col.id.endsWith('_als')) {
+        extraLines.push(`ALS: AUROC=${fmtF(r.au_als, 3)}, pAUROC@10%=${fmtF(r.pau_als, 3)}, AUPRC=${fmtF(r.auprc_als, 4)} (${fmtF(r.auprcx_als, 2)}×)`);
+        extraLines.push(`Med. pct=${fmtF(r.med_als, 1)}% | n_pos=${r.npos_als}, n_neg=${r.nneg_als}`);
+      }
+      const tipIdx = regTip(`<b>${escHtml(r.label)}</b> (${escHtml(state.s3_univ)})<br>${escHtml(col.label)} ${escHtml(col.sub)}: <b>${escHtml(col.fmt(v))}</b>` + (extraLines.length ? '<br>' + extraLines.join('<br>') : ''));
+      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(col.fmt(v))}</td>`;
     }
     html += `</tr>`;
   }
@@ -723,26 +1472,29 @@ function renderStep3Summary(mode) {
 function renderStep3Pos(univ) {
   const { drugs, rows: rows0 } = DATA.step3_pos[univ];
   const q = state.search.trim().toLowerCase();
-  let rows = rows0.filter(r => {
-    if (state.s3_unfilt && r.pfilter !== 'none') return false;
+  let filtered = rows0.filter(r => {
     if (state.s3_fam !== 'ALL' && r.family !== state.s3_fam) return false;
     if (q && !r.label.toLowerCase().includes(q)) return false;
     return true;
   });
 
+  const pinRows = state.s3_pin_base ? filtered.filter(r => r.is_baseline) : [];
+  let bodyRows = state.s3_pin_base ? filtered.filter(r => !r.is_baseline) : filtered.slice();
+
   const activeSort = state.sortCol || 'med_all';
   const activeDir = state.sortCol ? state.sortDir : 'asc';
   if (activeSort === '__label') {
-    rows.sort((a, b) => activeDir === 'asc' ? a.label.localeCompare(b.label) : b.label.localeCompare(a.label));
+    bodyRows.sort((a, b) => activeDir === 'asc' ? a.label.localeCompare(b.label) : b.label.localeCompare(a.label));
   } else if (activeSort === 'hits10' || activeSort === 'hits25' || activeSort === 'med_all') {
-    rows.sort((a, b) => cmpVals(a[activeSort], b[activeSort], activeDir));
+    bodyRows.sort((a, b) => cmpVals(a[activeSort], b[activeSort], activeDir));
   } else {
-    rows.sort((a, b) => {
+    bodyRows.sort((a, b) => {
       const av = a.cells[activeSort] ? a.cells[activeSort].pct : null;
       const bv = b.cells[activeSort] ? b.cells[activeSort].pct : null;
       return cmpVals(av, bv, activeDir);
     });
   }
+  const rows = [...pinRows, ...bodyRows];
 
   let html = `<table><thead><tr>`;
   html += `<th class="${activeSort==='__label'?'sorted':''}" onclick="setSort('__label','asc')">Variant (${rows.length})${activeSort==='__label'?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
@@ -752,18 +1504,19 @@ function renderStep3Pos(univ) {
     { id: 'hits25', lbl: '≤25%', sub: 'hits', dir: 'desc' },
   ]) {
     const isS = activeSort === sc.id;
-    html += `<th class="${isS?'sorted':''}" onclick="setSort('${sc.id}','${sc.dir}')">${sc.lbl}<span class="subhdr">${sc.sub}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
+    html += `<th class="${isS?'sorted':''}" onclick="setSort('${escJsAttr(sc.id)}','${escJsAttr(sc.dir)}')">${escHtml(sc.lbl)}<span class="subhdr">${escHtml(sc.sub)}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
   }
   for (const d of drugs) {
     const isS = activeSort === d.id;
-    html += `<th class="${isS?'sorted':''}" onclick="setSort('${d.id}','asc')">${d.drug}<span class="subhdr">${d.disease}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
+    html += `<th class="${isS?'sorted':''}" onclick="setSort('${escJsAttr(d.id)}','asc')">${escHtml(d.drug)}<span class="subhdr">${escHtml(d.disease)}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
   }
   html += `</tr></thead><tbody>`;
 
   for (const r of rows) {
-    const famBadge = `<span class="badge ${r.family==='DEG'?'badge-deg':'badge-mith'}">${r.family}</span>`;
-    const mtip = escAttr(modelTip(r.label, r.rep, r.summ, r.pfilter, ''));
-    html += `<tr><td onmouseenter="showTip(event, '${mtip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${r.label}${famBadge}</td>`;
+    const rowCls = r.is_baseline ? 'base-row' : '';
+    const fBadge = famBadgeHtml(r.family);
+    const mtipIdx = regTip(modelTip(r.label, r.rep, r.summ, ''));
+    html += `<tr class="${rowCls}"><td onmouseenter="showTipIdx(event, ${mtipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(r.label)}${fBadge}</td>`;
     const stM = r.med_all != null ? colorScale(r.med_all, 0, 100, VIRIDIS, true) : null;
     html += stM ? `<td style="background:${stM.bg};color:${stM.fg}">${r.med_all.toFixed(1)}</td>` : `<td class="cell-na">—</td>`;
     const st10 = colorScale(r.hits10, 0, 6, YLGNBU);
@@ -780,8 +1533,8 @@ function renderStep3Pos(univ) {
       const st = colorScale(c.pct, 0, 100, VIRIDIS, true);
       const cls = (!c.miss && c.pct <= 10.0) ? 'cell-hit10' : '';
       const txt = c.miss ? '100&dagger;' : c.pct.toFixed(1);
-      const tip = `<b>${r.label}</b><br>${d.drug} (${d.disease})<br>Negative-pool percentile: <b>${c.pct.toFixed(2)}%</b>${c.miss?' (missing from variant, penalized to 100%)':''}`;
-      html += `<td class="${cls}" style="background:${st.bg};color:${st.fg}" onmouseenter="showTip(event, '${tip.replace(/'/g,"\\'")}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${txt}</td>`;
+      const tipIdx = regTip(`<b>${escHtml(r.label)}</b><br>${escHtml(d.drug)} (${escHtml(d.disease)})<br>Negative-pool percentile: <b>${c.pct.toFixed(2)}%</b>${c.miss?' (missing from variant, penalized to 100%)':''}`);
+      html += `<td class="${cls}" style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${txt}</td>`;
     }
     html += `</tr>`;
   }
@@ -824,15 +1577,15 @@ function renderGrid() {
   for (const p of panels) {
     const isS = activeSort === p.id;
     const parts = p.label.split(' / ');
-    html += `<th class="${isS?'sorted':''}" onclick="setSort('${p.id}','desc')">${parts[0]}<span class="subhdr">${parts[1]||''}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
+    html += `<th class="${isS?'sorted':''}" onclick="setSort('${escJsAttr(p.id)}','desc')">${escHtml(parts[0])}<span class="subhdr">${escHtml(parts[1]||'')}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
   }
   html += `</tr></thead><tbody>`;
 
   for (const r of allRows) {
-    const badge = r.tag ? `<span class="badge badge-ref">${r.tag}</span>` : `<span class="badge ${r.family==='DEG'?'badge-deg':'badge-mith'}">${r.family}</span>`;
-    const extra = r.is_ref ? '' : `Disease signature: ${r.lm_dis ? 'Landmark-only (*_LM)' : 'Full genome'}; IC50 collapse: ${r.ic50_coll}; IC50 cell lines: ${r.ic50_scope}.`;
-    const mtip = escAttr(modelTip(r.label, r.rep, r.coll.replace('_lineDrugs',''), null, extra));
-    html += `<tr class="${r.is_ref?'ref-row':''}"><td onmouseenter="showTip(event, '${mtip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${r.label}${badge}</td>`;
+    const badge = r.tag ? `<span class="badge badge-ref">${escHtml(r.tag)}</span>` : famBadgeHtml(r.family);
+    const extra = r.is_ref ? '' : `Disease signature: ${r.lm_dis ? 'Landmark-only (*_LM)' : 'Full genome'}; IC50 collapse: ${r.ic50_coll}; IC50 cell lines: ${r.ic50_scope}. Legacy rank convention (superseded by Step 7).`;
+    const mtipIdx = regTip(modelTip(r.label, r.rep, r.coll.replace('_lineDrugs',''), extra));
+    html += `<tr class="${r.is_ref?'ref-row':''}"><td onmouseenter="showTipIdx(event, ${mtipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(r.label)}${badge}</td>`;
     for (const p of panels) {
       const cell = r.cells[p.id];
       if (!cell || cell.r === null) {
@@ -841,8 +1594,10 @@ function renderGrid() {
       }
       const st = colorScale(cell.r, -0.5, 0.7, RDBU_R);
       const dLine = !r.is_ref && cell.d3 != null ? `<br>&Delta;&rho; vs Bin Chen Fig. 3: <b>${cell.d3>=0?'+':''}${cell.d3.toFixed(3)}</b>` : '';
-      const tip = escAttr(`<b>${r.label}</b><br>${p.label}<br><b>Spearman &rho;:</b> ${cell.r.toFixed(3)} (p = ${fmtP(cell.p)})<br><b>Number of drugs:</b> n = ${cell.n}${dLine}<br><b>Run ID:</b> ${cell.rid}`);
-      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTip(event, '${tip}')" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.r.toFixed(2)}${sigStars(cell.p)}</td>`;
+      const dateLine = cell.rdate ? `<br><b>Run date:</b> ${escHtml(cell.rdate)}${cell.edate ? ' (eval ' + escHtml(cell.edate) + ')' : ''}` : '';
+      const srcLine = cell.src_note ? `<br><b>Source:</b> ${escHtml(cell.src_note)}` : '';
+      const tipIdx = regTip(`<b>${escHtml(r.label)}</b><br>${escHtml(p.label)}<br><b>Spearman &rho;:</b> ${cell.r.toFixed(3)} (p = ${fmtP(cell.p)})<br><b>Number of drugs:</b> n = ${cell.n}${dLine}${dateLine}<br><b>Run ID:</b> ${escHtml(cell.rid)}${srcLine}`);
+      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.r.toFixed(2)}${sigStars(cell.p)}</td>`;
     }
     html += `</tr>`;
   }
@@ -851,7 +1606,9 @@ function renderGrid() {
 }
 
 function renderTable() {
+  _tips = [];
   if (state.tab === 's7') renderStep7();
+  else if (state.tab === 't3_auc') renderTask3Auc();
   else if (state.tab === 'grid') renderGrid();
   else if (state.tab === 's3_au') renderStep3Summary('au');
   else if (state.tab === 's3_pau') renderStep3Summary('pau');
@@ -881,19 +1638,79 @@ render();
 
 
 def main():
+    s7_df = pd.read_csv(S7_DIR / 'step7_tcga_ic50_all_models.tsv', sep='\t')
+    badges = _extract_step3_badges(s7_df)
+    step3_summary, step3_meta = build_step3_summary_data(badges)
     payload = {
-        'step7': build_step7_data(),
-        'grid': build_grid_search_data(),
-        'step3_summary': build_step3_summary_data(),
+        'step7': build_step7_data(s7_df, badges),
+        'task3_auc': build_task3_auc_data(badges),
+        'grid': build_grid_search_data(s7_df),
+        'step3_summary': step3_summary,
+        'step3_meta': step3_meta,
         'step3_pos': build_step3_drug_percentiles(),
     }
+
+    # Self-check 1 (M1): exact match (<= 1e-6) and 0 sign diffs vs paired delta_r_vs_binchen.
+    s7_row_map = {(r['config'], r['collapse']): r for r in payload['step7']['rows'] if not r['is_lmdis']}
+    n_s7_checked = 0
+    max_delta_diff = 0.0
+    sign_diffs = 0
+    for _, row in s7_df[s7_df['n_drugs'] >= 10].iterrows():
+        key = (row['config'], row['collapse'])
+        assert key in s7_row_map, f'missing step7 row {key}'
+        cell = s7_row_map[key]['cells'][row['panel']]
+        assert cell is not None, f'missing step7 cell {key} x {row["panel"]}'
+        expected_d = float(row['delta_r_vs_binchen'])
+        got_d = float(cell['d'])
+        diff = abs(got_d - expected_d)
+        max_delta_diff = max(max_delta_diff, diff)
+        if np.sign(got_d) != np.sign(expected_d):
+            sign_diffs += 1
+        assert diff <= 1e-6, f'{key} {row["panel"]}: paired delta mismatch {got_d} vs {expected_d}'
+        assert cell['n_sh'] == int(row['n_shared_binchen']), f'{key} {row["panel"]}: n_shared mismatch'
+        assert abs(float(cell['bc_sh']) - float(row['binchen_r_on_shared'])) <= 1e-6
+        n_s7_checked += 1
+    assert sign_diffs == 0, f'{sign_diffs} sign diffs vs delta_r_vs_binchen'
+
+    # Self-check 2 (M2a): zero landmark-disease DEG / DEG_LM rows in Grid Search.
+    bad_grid = [r['label'] for r in payload['grid']['rows']
+                if r['lm_dis'] and r['rep'] in ('DEG', 'DEG_LM')]
+    assert not bad_grid, f'landmark-disease DEG/DEG_LM rows leaked into Grid Search: {bad_grid}'
+
+    # Self-check 3 (m2): Step 3 TOP AU badge dynamically matches max per_disease AUROC per universe.
+    for u in ('shared', 'full'):
+        top_v = step3_meta[u]['top_au_variant']
+        tagged_top = [r['variant'] for r in payload['step3_summary'][u] if r['tag'] == 'STEP3 TOP AU']
+        assert tagged_top == [top_v], f'{u}: STEP3 TOP AU {tagged_top} != max AUROC {top_v}'
+
+    # Sanity invariants computed directly from the loaded data.
+    assert len(payload['step3_summary']['shared']) == step3_meta['shared']['n_variants']
+    assert len(payload['step3_summary']['full']) == step3_meta['full']['n_variants']
+    assert step3_meta['shared']['n_baselines'] == 3 and step3_meta['full']['n_baselines'] == 3
+    t3_bases = [r['label'] for r in payload['task3_auc']['rows'] if r['is_baseline']]
+    assert set(t3_bases) == {'baseline_n_instances_64lines', 'baseline_n_instances_matched_line'}
+
     OUT_HTML.parent.mkdir(parents=True, exist_ok=True)
-    html = HTML_TEMPLATE.replace('__DATA_JSON__', json.dumps(payload, separators=(',', ':')))
+    safe_json = json.dumps(payload, separators=(',', ':'), ensure_ascii=False).replace('</', r'<\/')
+    html = HTML_TEMPLATE.replace('__DATA_JSON__', safe_json)
     OUT_HTML.write_text(html, encoding='utf-8')
-    print(f'Wrote {OUT_HTML} ({OUT_HTML.stat().st_size:,} bytes)')
-    print(f"  Step 7 rows: {len(payload['step7']['rows'])}, Grid Search rows: {len(payload['grid']['rows'])}")
-    print(f"  Step 3 shared rows: {len(payload['step3_summary']['shared'])}, full rows: {len(payload['step3_summary']['full'])}")
+    written = [OUT_HTML]
+    if MIRROR_HTML.parent.exists():
+        MIRROR_HTML.write_text(html, encoding='utf-8')
+        written.append(MIRROR_HTML)
+
+    s7_core_rows = sum(1 for r in payload['step7']['rows'] if not r['is_lmdis'])
+    s7_lm_rows = sum(1 for r in payload['step7']['rows'] if r['is_lmdis'])
+    for p in written:
+        print(f'Wrote {p} ({p.stat().st_size:,} bytes)')
+    print(f'  Step 7 rows: {s7_core_rows} (+ {s7_lm_rows} LMdisease behind toggle) | '
+          f'paired delta_r_vs_binchen verified: {n_s7_checked} cells, max_diff={max_delta_diff:.2e}, sign_diffs={sign_diffs}')
+    print(f"  Task 3 ROC/AUC rows: {len(payload['task3_auc']['rows'])} (incl. {len(t3_bases)} baselines, "
+          f"{payload['task3_auc']['meta']['n_db10_cells']} paired dAUC cells)")
+    print(f"  Step 3 unified variants: shared={step3_meta['shared']['n_variants']} ({step3_meta['shared']['n_models']} models + {step3_meta['shared']['n_baselines']} baselines, top_au={step3_meta['shared']['top_au_variant']}), "
+          f"full={step3_meta['full']['n_variants']} ({step3_meta['full']['n_models']} models + {step3_meta['full']['n_baselines']} baselines, top_au={step3_meta['full']['top_au_variant']})")
     print(f"  Step 3 pos drugs: shared={len(payload['step3_pos']['shared']['drugs'])}, full={len(payload['step3_pos']['full']['drugs'])}")
+    print(f"  Exploratory Grid Search rows: {len(payload['grid']['rows'])} (0 LMdis DEG/DEG_LM)")
 
 
 if __name__ == '__main__':
