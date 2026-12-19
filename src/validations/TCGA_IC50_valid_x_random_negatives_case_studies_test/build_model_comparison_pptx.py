@@ -30,7 +30,7 @@ PRES = REPO / 'presentations'
 
 S3_DIR = OOUT / 'validations' / 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
 S3_IMG = IMGS / 'validations' / 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
-S7_DIR = OOUT / 'binchen2017_validation'
+S7_DIR = OOUT / 'validations' / 'binchen2017'
 S7_IMG = IMGS / 'validations' / 'chembl'
 OUT_PPTX = PRES / 'NetCoS_model_selection_for_cancer_TCGA_IC50_validation_vs_noncancer_case_studies.pptx'
 

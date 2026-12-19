@@ -197,6 +197,7 @@ def _maybe_save(merged, metrics, *, out_dir, disease, tag, title):
         return
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    conf.BINCHEN_VALIDATION_IMG_DIR.mkdir(parents=True, exist_ok=True)
     merged.to_csv(out_dir / f"{disease}__{tag}__joined.tsv",
                   sep="\t", index=False)
     pd.DataFrame([metrics]).to_csv(
@@ -205,7 +206,7 @@ def _maybe_save(merged, metrics, *, out_dir, disease, tag, title):
     plot_scatter(
         merged, my_col="sRGES_mine", ref_col="sRGES_ref",
         title=title,
-        out_path=out_dir / f"{disease}__{tag}__scatter.png",
+        out_path=conf.BINCHEN_VALIDATION_IMG_DIR / f"{disease}__{tag}__scatter.png",
     )
 
 
@@ -431,8 +432,9 @@ def main(argv=None):
                         help="Ignored by --scope full, which is a fixed "
                              "known-answer test and always uses binchen_r.")
     parser.add_argument("--out-dir", default=None,
-                        help="If set, write joined.tsv / summary.tsv / scatter.png "
-                             "there. Defaults to conf.BINCHEN_VALIDATION_OUT_DIR.")
+                        help="If set, write joined.tsv / summary.tsv there. Defaults "
+                             "to conf.BINCHEN_VALIDATION_OUT_DIR. scatter.png "
+                             "always goes to conf.BINCHEN_VALIDATION_IMG_DIR.")
     parser.add_argument("--all", action="store_true",
                         help="Sweep all (disease, scope) combinations.")
     args = parser.parse_args(argv)

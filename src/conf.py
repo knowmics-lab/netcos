@@ -342,8 +342,9 @@ srges_diff_mode = "corrected"
 # Apply per-cell-line cor*RGES weighting (Bin Chen sRGES_all_cmpds.R).
 srges_use_cor = False
 
-# Default output directory for binchen2017 validation reports.
-BINCHEN_VALIDATION_OUT_DIR = OOUT_DIR / "binchen2017_validation"
+# Output and image directories for binchen2017 validation reports.
+BINCHEN_VALIDATION_OUT_DIR = OOUT_DIR / "validations" / "binchen2017"
+BINCHEN_VALIDATION_IMG_DIR = IMG_DIR / "validations" / "binchen2017"
 
 
 ###############################################################################

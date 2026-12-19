@@ -24,9 +24,9 @@ per-drug sRGES collapse. The corresponding canonical NetCoS hyperparameter set
 which produces a CS file named like '*_DEG_LM_bin_chen_connectivity_score.tsv'.
 
 Outputs are per (disease, cs_run_id, ref_file, cell-line scope):
-    - <OOUT_DIR>/binchen2017_validation/<disease>__<cs_run_id>__vs__<ref>__<scope>__summary.tsv
-    - <IMG_DIR>/binchen2017_validation/<disease>__<cs_run_id>__vs__<ref>__<scope>__scatter.png
-    - <OOUT_DIR>/binchen2017_validation/<disease>__<cs_run_id>__vs__<ref>__<scope>__joined.tsv
+    - conf.BINCHEN_VALIDATION_OUT_DIR/<disease>__<cs_run_id>__vs__<ref>__<scope>__summary.tsv
+    - conf.BINCHEN_VALIDATION_IMG_DIR/<disease>__<cs_run_id>__vs__<ref>__<scope>__scatter.png
+    - conf.BINCHEN_VALIDATION_OUT_DIR/<disease>__<cs_run_id>__vs__<ref>__<scope>__joined.tsv
 
 Usage:
     # Compare the canonical LIHC DEG-LM-bin_chen run against lincs_score_0 (HEPG2 only):
@@ -233,9 +233,9 @@ def compare(disease, cs_file_name, ref_name="lincs_score_0", cell_line=None,
     cs_run_id = Path(cs_file_name).stem  # drop .tsv
 
     if img_dir is None:
-        img_dir = conf.IMG_DIR / "binchen2017_validation"
+        img_dir = conf.BINCHEN_VALIDATION_IMG_DIR
     if oout_dir is None:
-        oout_dir = conf.OOUT_DIR / "binchen2017_validation"
+        oout_dir = conf.BINCHEN_VALIDATION_OUT_DIR
     img_dir.mkdir(parents=True, exist_ok=True)
     oout_dir.mkdir(parents=True, exist_ok=True)
 

@@ -95,7 +95,7 @@ Inputs
 - conf.BC_DISEASE_DATA/<T>/cell_line_<T>_tacle.csv,
   conf.BC_DISEASE_DATA/raw/cell_line_lincs_ccle.csv
 
-Outputs (OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR, IMG_OUT = conf.IMG_DIR / 'binchen2017_validation')
+Outputs (OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR, IMG_OUT = conf.BINCHEN_VALIDATION_IMG_DIR)
 -------
 - OUT_DIR/tcga_samples.tsv
     one row per column of the three expression matrices: cancer, barcode,
@@ -202,7 +202,7 @@ PROBEMAP = TCGA_DIR / 'gencode.v36.annotation.gtf.gene.probemap'
 MANIFEST = TCGA_DIR / 'gdc_star_counts_manifest.tsv'
 GDC_FILES = TCGA_DIR / 'gdc_star_counts_files'   # GDC STAR - Counts files (<file_id>.tsv) of two-aliquot columns
 OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
-IMG_OUT = conf.IMG_DIR / 'binchen2017_validation'
+IMG_OUT = conf.BINCHEN_VALIDATION_IMG_DIR
 CANCERS = {'BRCA': 'MCF7', 'LIHC': 'HEPG2', 'COAD': 'HT29'}  # cancer: Chen 2017 validation line
 PRIMARY = 'binchen2017_iqr5000'
 TUMOUR_CODE = '01'   # primary solid tumour

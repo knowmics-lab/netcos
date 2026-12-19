@@ -49,7 +49,7 @@ Outputs
 conf.BINCHEN_VALIDATION_OUT_DIR:
     rges_binchen_inputs_summary.tsv     one row per disease
     rges_binchen_inputs_<disease>.tsv   one row per signature, both scores
-conf.IMG_DIR/binchen2017_validation:
+conf.BINCHEN_VALIDATION_IMG_DIR:
     rges_binchen_inputs_<disease>_scatter.png
 
 Usage
@@ -87,7 +87,7 @@ EXACT_TOLERANCE = 1e-12
 LANDMARK_RDATA = conf.LINCS_BC_DATA / "lincs_signatures_cmpd_landmark.RData"
 
 OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
-IMG_DIR = conf.IMG_DIR / "binchen2017_validation"
+IMG_DIR = conf.BINCHEN_VALIDATION_IMG_DIR
 
 
 def load_landmark_matrix():

@@ -21,7 +21,7 @@ import pandas as pd
 REPO_ROOT = Path(__file__).resolve().parents[3]
 OOUT = REPO_ROOT / 'other_outputs'
 LOGS_DIR = REPO_ROOT / 'logs'
-S7_DIR = OOUT / 'binchen2017_validation'
+S7_DIR = OOUT / 'validations' / 'binchen2017'
 S3_DIR = OOUT / 'validations' / 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
 OUT_HTML = OOUT / 'TCGA_IC50_valid_x_random_negatives_case_studies_test' / 'interactive_heatmaps_step3_and_step7.html'
 

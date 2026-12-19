@@ -69,7 +69,7 @@ Inputs
 - OUT_DIR/tcga_cell_line_weights.tsv
 - conf.chembl_val_log_filename (existing grid rows)
 
-Outputs (OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR, IMG_OUT = conf.IMG_DIR / 'binchen2017_validation')
+Outputs (OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR, IMG_OUT = conf.BINCHEN_VALIDATION_IMG_DIR)
 -------
 - OUT_DIR/tcga_wsRGES_per_drug.tsv
     one row per (cancer, config, collapse, pert_iname): score, n_instances,
@@ -124,7 +124,7 @@ from validations.chembl.final_step_correlations_IC50_CS import (
     collapse_profiles_to_drug, _merge_cs_ic50_inchi_first, classify_ic50_vs_cs)
 
 OUT_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
-IMG_OUT = conf.IMG_DIR / 'binchen2017_validation'
+IMG_OUT = conf.BINCHEN_VALIDATION_IMG_DIR
 CANCERS = {'BRCA': 'MCF7', 'LIHC': 'HEPG2', 'COAD': 'HT29'}
 CONFIGS = {  # label: (mith, cs_on_LM, CS_ON_PATHWAYS)
     'DEG': (0, 0, 0),

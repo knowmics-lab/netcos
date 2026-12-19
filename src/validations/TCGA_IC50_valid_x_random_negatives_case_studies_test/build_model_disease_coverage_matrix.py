@@ -73,6 +73,7 @@ import conf
 SLUG = 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
 
 S7_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
+S7_REL = S7_DIR.relative_to(conf.BASE_DIR).as_posix()
 S3_DIR = conf.OOUT_DIR / 'validations' / SLUG
 OUT_DIR = conf.OOUT_DIR / 'validations' / SLUG
 MIRROR_DIR = conf.OOUT_DIR / SLUG
@@ -338,7 +339,7 @@ def load_sources():
         for key, value in n.items():
             assert key not in counts, f'duplicate per-drug block {key} in {fname}'
             counts[key] = int(value)
-            source_of[key] = f'other_outputs/binchen2017_validation/{fname}'
+            source_of[key] = f'{S7_REL}/{fname}'
         frames.append(t)
     tcga_counts, tcga_source = counts, source_of
 
@@ -716,7 +717,7 @@ def _tcga_cell(dis_id, rep, summ, src, raw_idx, tsr_n_drugs, syns):
                          + (f', rho={rho:.3f}' if rho is not None else ''))
             if best is None and rho is not None:
                 best = (rho, int(r['n_drugs']))
-        files.append('other_outputs/binchen2017_validation/step7_tcga_ic50_all_models.tsv')
+        files.append(f'{S7_REL}/step7_tcga_ic50_all_models.tsv')
         n_eval = int(ev['n_drugs'].max())
         return _cell(
             'eval', n_ranked=n_ranked, n_evaluated=n_eval,
@@ -780,14 +781,14 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
     if len(ev_s7) and len(ev_s7d):
         ev = pd.concat([ev_s7, ev_s7d], ignore_index=True).drop_duplicates(
             subset=['cancer', 'panel', 'config', 'collapse'], keep='first')
-        ev_files = ['other_outputs/binchen2017_validation/step7_tcga_ic50_all_models.tsv',
-                    'other_outputs/binchen2017_validation/step7d_ic50_by_cytotoxic_class.tsv']
+        ev_files = [f'{S7_REL}/step7_tcga_ic50_all_models.tsv',
+                    f'{S7_REL}/step7d_ic50_by_cytotoxic_class.tsv']
     elif len(ev_s7):
         ev = ev_s7
-        ev_files = ['other_outputs/binchen2017_validation/step7_tcga_ic50_all_models.tsv']
+        ev_files = [f'{S7_REL}/step7_tcga_ic50_all_models.tsv']
     else:
         ev = ev_s7d
-        ev_files = ['other_outputs/binchen2017_validation/step7d_ic50_by_cytotoxic_class.tsv']
+        ev_files = [f'{S7_REL}/step7d_ic50_by_cytotoxic_class.tsv']
 
     # Check whether per-drug scores were recomputed under the 1-based rank convention.
     chk = src['lmdis_checks']
@@ -820,7 +821,7 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
             if best is None and rho is not None:
                 best = rho
         files.extend(ev_files)
-        files.append('other_outputs/binchen2017_validation/step7e_lmdis_checks.tsv')
+        files.append(f'{S7_REL}/step7e_lmdis_checks.tsv')
         n_eval = int(ev['n_drugs'].max())
         return _cell('eval', n_ranked=n_ranked, n_evaluated=n_eval,
                      n_positives_or_ic50=n_eval, metric_name='spearman_r_vs_IC50',
