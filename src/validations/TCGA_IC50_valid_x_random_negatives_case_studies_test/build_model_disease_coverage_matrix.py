@@ -538,8 +538,19 @@ def load_sources():
     als_neu_path = OUT_DIR / 'task2_als_neu_single_line.tsv'
     als_neu = pd.read_csv(als_neu_path, sep='\t') if als_neu_path.exists() else pd.DataFrame()
 
+    huh7_audit = {'sd8_ov': 1, 'ch37_ov': 4}
+    audit_path = OUT_DIR / 'task2_l1000_single_line_sparsity_audit.tsv'
+    if audit_path.exists():
+        adf = pd.read_csv(audit_path, sep='\t')
+        h_sd8 = adf[adf['benchmark_panel'] == 'LIHC__HUH7__SD8']
+        h_ch37 = adf[adf['benchmark_panel'] == 'LIHC__HUH7__ChEMBL37']
+        if len(h_sd8):
+            huh7_audit['sd8_ov'] = int(h_sd8.iloc[0]['matched_val_overlap'])
+        if len(h_ch37):
+            huh7_audit['ch37_ov'] = int(h_ch37.iloc[0]['matched_val_overlap'])
+
     return dict(s7=s7, s7d=s7d, t3_auc=t3_auc, lmdis_checks=lmdis_checks,
-                als_neu=als_neu,
+                als_neu=als_neu, huh7_audit=huh7_audit,
                 tcga_counts=tcga_counts, tcga_source=tcga_source,
                 published=published, s3_metrics=s3_metrics,
                 s3_unified_sel=s3_unified_sel, s3_pool=s3_pool,
@@ -628,7 +639,7 @@ def _cell(status, **kw):
         'n_positives_or_ic50': None, 'metric_name': '', 'metric_value': None,
         'metric_panel': '',
         'n_raw_cs_runs': 0, 'n_cell_lines': None, 'ks_convention': '',
-        'sub_label': '', 'details': '', 'synonyms': [], 'files': [], 'notes': '',
+        'sub_label': '', 'details': '', 'panel_lines': [], 'synonyms': [], 'files': [], 'notes': '',
     }
     cell.update(kw)
     return cell
@@ -867,18 +878,21 @@ def _tcga_cell(dis_id, rep, summ, src, raw_idx, syns):
             panel_id = str(r['panel'])
             panel = panel_id.replace(f'{dis_id}__', '').replace('__', ' ')
             auc_val, panel_role = auc_map.get(panel_id, (None, ''))
-            seg = f'{panel}: {int(r["n_drugs"])} IC50 drugs'
+            seg = f'{panel}: n={int(r["n_drugs"])}'
             if rho is not None:
-                seg += f', Spearman rho={rho:.3f}'
+                seg += f', Spearman ρ={rho:.3f}'
             if auc_val is not None:
-                seg += f', ROC AUC (10 µM)={auc_val:.3f}'
+                seg += f', IC50 ≤ 10 µM AUC={auc_val:.3f}'
                 if panel_role == 'primary' and primary_auc_note is None:
-                    primary_auc_note = f'ROC AUC (10 µM)={auc_val:.3f} ({panel}, primary)'
+                    primary_auc_note = f'IC50 ≤ 10 µM AUC={auc_val:.3f} ({panel}, primary)'
                 elif fallback_auc_note is None:
-                    fallback_auc_note = f'ROC AUC (10 µM)={auc_val:.3f} ({panel})'
+                    fallback_auc_note = f'IC50 ≤ 10 µM AUC={auc_val:.3f} ({panel})'
             parts.append(seg)
             if best is None and rho is not None:
                 best = (rho, int(r['n_drugs']), panel_id)
+        if dis_id == 'LIHC' and summ in ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'):
+            ha = src.get('huh7_audit', {'sd8_ov': 1, 'ch37_ov': 4})
+            parts.append(f'HUH7: not estimable (n = {ha["sd8_ov"]} SD8 / n = {ha["ch37_ov"]} ChEMBL37 in LINCS)')
         files.append(f'{S7_REL}/step7_tcga_ic50_all_models.tsv')
         auc_note = primary_auc_note or fallback_auc_note
         if auc_note:
@@ -894,7 +908,8 @@ def _tcga_cell(dis_id, rep, summ, src, raw_idx, syns):
             n_cell_lines=raw['n_cell_lines'] if raw else None,
             ks_convention=raw['ks'] if raw else '',
             sub_label=f'{n_eval} IC50',
-            details='IC50 correlation & ROC/AUC — ' + ' | '.join(parts),
+            details='IC50 correlation & AUC — ' + ' | '.join(parts),
+            panel_lines=parts if dis_id == 'LIHC' else [],
             synonyms=syns + [f'{rep} | {collapse}'], files=files, notes=notes)
 
     if n_ranked is not None:
@@ -993,18 +1008,21 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
             panel_id = str(r['panel'])
             panel = panel_id.replace(f'{dis_id}__', '').replace('__', ' ')
             auc_val, panel_role = auc_map.get(panel_id, (None, ''))
-            seg = f'{panel}: {int(r["n_drugs"])} IC50 drugs'
+            seg = f'{panel}: n={int(r["n_drugs"])}'
             if rho is not None:
-                seg += f', Spearman rho={rho:.3f}'
+                seg += f', Spearman ρ={rho:.3f}'
             if auc_val is not None:
-                seg += f', ROC AUC (10 µM)={auc_val:.3f}'
+                seg += f', IC50 ≤ 10 µM AUC={auc_val:.3f}'
                 if panel_role == 'primary' and primary_auc_note is None:
-                    primary_auc_note = f'ROC AUC (10 µM)={auc_val:.3f} ({panel}, primary)'
+                    primary_auc_note = f'IC50 ≤ 10 µM AUC={auc_val:.3f} ({panel}, primary)'
                 elif fallback_auc_note is None:
-                    fallback_auc_note = f'ROC AUC (10 µM)={auc_val:.3f} ({panel})'
+                    fallback_auc_note = f'IC50 ≤ 10 µM AUC={auc_val:.3f} ({panel})'
             parts.append(seg)
             if best is None and rho is not None:
                 best = (rho, int(r['n_drugs']), panel_id)
+        if dis_id == 'LIHC' and summ in ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'):
+            ha = src.get('huh7_audit', {'sd8_ov': 1, 'ch37_ov': 4})
+            parts.append(f'HUH7: not estimable (n = {ha["sd8_ov"]} SD8 / n = {ha["ch37_ov"]} ChEMBL37 in LINCS)')
         files.extend(ev_files)
         files.append(f'{S7_REL}/step7e_lmdis_checks.tsv')
         auc_note = primary_auc_note or fallback_auc_note
@@ -1019,7 +1037,8 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
                      n_raw_cs_runs=raw['n_runs'] if raw else 0,
                      n_cell_lines=n_lines, ks_convention=eff_ks,
                      sub_label=f'{n_eval} IC50',
-                     details='IC50 correlation & ROC/AUC — ' + ' | '.join(parts),
+                     details='IC50 correlation & AUC — ' + ' | '.join(parts),
+                     panel_lines=parts if dis_id == 'LIHC' else [],
                      synonyms=syns_out, files=files, notes=notes)
 
     if n_ranked is not None:
@@ -1624,11 +1643,14 @@ function render() {
     const metric = c.metric_value == null ? '' :
       `<div><span class="tt-lbl">${escHtml(c.metric_name)}:</span> ${Number(c.metric_value).toFixed(3)}` +
       (c.n_evaluated != null ? ` on ${fmtNum(c.n_evaluated)} drugs` : '') + `${panelSuffix}</div>`;
+    const detailsHtml = (c.panel_lines && c.panel_lines.length)
+      ? `<div class="tt-sec"><span class="tt-lbl">All evaluated ${escHtml(d.short)} IC50 panels:</span><br/>${c.panel_lines.map(l => `&bull; ${escHtml(l)}`).join('<br/>')}</div>`
+      : `<div class="tt-sec">${escHtml(c.details)}</div>`;
     td.onmouseenter = ev => showTT(`
       <div class="tt-title">${escHtml(r.label)} &nbsp;×&nbsp; ${escHtml(d.short)}</div>
       <div><strong>Status:</strong> ${escHtml(stLabel[c.status])}${c.n_ranked != null && c.status !== 'na' ? ` &nbsp;|&nbsp; <strong>Ranked drugs:</strong> ${fmtNum(c.n_ranked)}` : ''}</div>
       ${metric}
-      <div class="tt-sec">${escHtml(c.details)}</div>
+      ${detailsHtml}
       ${c.notes ? `<div class="tt-sec"><span class="tt-lbl">Runs:</span> ${escHtml(c.notes)}</div>` : ''}
       <div class="tt-sec"><span class="tt-lbl">Synonyms in the data:</span><br/>${c.synonyms.map(s => `<code>${escHtml(s)}</code>`).join(' ')}</div>
       ${c.files.length ? `<div class="tt-sec"><span class="tt-lbl">Where to find it:</span><br/>${c.files.map(f => `<code>${escHtml(f)}</code>`).join('<br/>')}</div>` : ''}`, ev);
