@@ -41,17 +41,32 @@ This pipeline also replicates BinChen2017's own RGES/sRGES numbers as a ground-t
 
 ## Signature representations (what the CS is computed on)
 
-Three `conf.py` switches decide which representation of the signatures enters the CS. `conf.validate_hyperparameters()` rejects the unsupported combinations.
+Each drug-ranking model is identified by the uniform pair **`<representation> | <summarization>`** evaluated across biological diseases and subtypes (`BRCA_LumA`, `BRCA`, `LIHC`, `COAD`, `asthma_GSE152004`, `ipf`, `als_NYGC`, `stan_als_tdp43`, `mir29_antagomir`). Pre-CS signature filters are represented as model-level hyperparameters rather than separate diseases.
+
+Three `conf.py` switches select the five base representations entering the CS. `conf.validate_hyperparameters()` rejects unsupported combinations.
 
 | `cs_mith` | `cs_on_LM` | `CS_ON_PATHWAYS` | Representation | Value column |
 |---|---|---|---|---|
-| 0 | 0 | False | DEG — gene-level differential expression, all genes | `DE_log2_FC` |
-| 0 | 1 | False | DEG_LM — DEG, L1000 landmark genes only | `DE_log2_FC` |
-| 1 | 0 | False | mith — MITHrIL perturbation, all nodes | `Perturbation` |
-| 1 | 1 | False | mith_LM — MITHrIL perturbation, landmark genes only | `Perturbation` |
-| 1 | 0 | True | mith_pw — MITHrIL perturbation aggregated to pathways | `Corrected Accumulator` |
+| 0 | 0 | False | `DEG` — gene-level differential expression, all genes | `DE_log2_FC` |
+| 0 | 1 | False | `DEG_LM` — DEG, L1000 landmark genes only | `DE_log2_FC` |
+| 1 | 0 | False | `mith` — MITHrIL perturbation, all nodes | `Perturbation` |
+| 1 | 1 | False | `mith_LM` — MITHrIL perturbation, landmark genes only | `Perturbation` |
+| 1 | 0 | True | `mith_pw` — MITHrIL perturbation aggregated to pathways | `Corrected Accumulator` |
 
-Not allowed: `cs_mith=0` with `CS_ON_PATHWAYS=True` (pathways exist only after MITHrIL), and `cs_on_LM=1` with `CS_ON_PATHWAYS=True`.
+Not allowed: `cs_mith=0` with `CS_ON_PATHWAYS=True` (pathways exist only after MITHrIL), and `cs_on_LM=1` with `CS_ON_PATHWAYS=True`. On per-instance L1000 drug profiles (which are landmark-only), `DEG_LM` is identical to `DEG`; the two differ only for TSR consensus profiles spanning the full gene set.
+
+### Derived representations and reference baselines
+
+Additional representations build on the five base switches via pre-CS signature/pathway filters or reference aggregation conventions:
+
+| Representation | Disk run ID / source | Definition |
+|---|---|---|
+| `DEG_sig` | `<disease>_degsig` | Disease DEGs filtered to `adj.p.value <= 0.05` before CS. Distinct from `DEG` on non-cancer case studies; identical to `DEG` on TCGA panels whose inputs are pre-filtered at `padj < 0.001, \|log2FC\| > 1.5`. |
+| `mith_sig` | `<disease>_mithsig` | Full-network MITHrIL perturbations (`mith`) masked on both disease and drug sides to significant disease DEGs (`adj.p.value <= 0.05`) before CS. |
+| `mith_pw_filt` | `<disease>_pwfilt` | Pathway-level MITHrIL perturbations (`mith_pw`) after removing global/overview KEGG maps, Reactome top-level pathways, and pathways with more than 300 nodes. |
+| `mith_LMdisease`, `mith_LM_LMdisease`, `mith_pw_LMdisease` | `<disease>_LM` | MITHrIL representations (`mith`, `mith_LM`, `mith_pw`) propagated from a disease signature pre-filtered to the 978 LINCS landmark genes. Defined for MITHrIL only: landmark-filtering the disease signature without network propagation is bit-identical to `DEG` because per-instance L1000 drug signatures are already landmark-only. |
+| `DEG__binchen_r` | Uses `DEG` CS runs | Reference baseline scoring full disease DEGs with the dose/time offset indexing of the published Chen et al. 2017 R implementation (`srges_diff_mode="binchen_r"`). |
+| `BinChen2017_published` | `lincs_cancer_sRGES.csv` | Reference baseline loading published Chen et al. 2017 per-drug sRGES scores verbatim (`wsRGES_chen2017w` summarization on TCGA cancer panels). |
 
 ## Stage-by-stage: the numbered scripts in `src/`
 

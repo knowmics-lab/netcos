@@ -25,7 +25,9 @@ Conventions the code relies on
 - Landmark-restricted disease signatures act only through network propagation:
   without MITHrIL, a landmark-filtered disease signature gives bit-identical
   scores to the full signature, because the drug profiles are landmark-only.
-  Such cells are reported as not applicable, never as separate models.
+  Accordingly, only the MITHrIL landmark-disease representations
+  (`mith_LMdisease`, `mith_LM_LMdisease`, `mith_pw_LMdisease`) are included in
+  the grid, flagged by `is_lmdis=True`.
 - Per-drug tables name the all-line unweighted summary `sRGES_all`; case-study
   per-drug tables use `sRGES_weighted` / `sRGES_unweighted` / `*_top_median` /
   `best`. Both nomenclatures are mapped to the canonical summary names here.
@@ -96,55 +98,74 @@ KS_1BASED_FROM = pd.Timestamp('2026-11-18')
 # ---------------------------------------------------------------------------
 
 REPS = [
-    ('BinChen2017_published', 'REF',
+    # (rep, family, is_lmdis, description, synonyms)
+    ('BinChen2017_published', 'REF', False,
      'Bin Chen et al. (2017, Nat. Commun.) drug scores loaded verbatim from '
      'lincs_cancer_sRGES.csv and never recomputed.',
      ['BinChen2017_published', 'Chen 2017 sRGES', 'lincs_cancer_sRGES.csv']),
-    ('DEG', 'DEG',
+    ('DEG', 'DEG', False,
      'Differentially expressed genes of the disease (full gene set, log2FC) scored '
      'directly against the drug profiles, without network propagation '
      '(cs_mith=0, cs_on_LM=0).',
      ['DEG', 'DEGs', 'cs_mith=0, cs_on_LM=0']),
-    ('DEG_LM', 'DEG',
+    ('DEG_LM', 'DEG', False,
      'Differentially expressed genes restricted to the 978 LINCS landmark genes at '
      'the Connectivity Score stage (cs_mith=0, cs_on_LM=1). Distinct from DEG only '
      'for drug profiles that span more than the landmark genes.',
      ['DEG_LM', 'DEGs_LM', 'cs_mith=0, cs_on_LM=1']),
-    ('DEG_sig', 'DEG',
+    ('DEG_sig', 'DEG', False,
      'Significant-DEG disease signature (adj.p.value <= 0.05) scored against LINCS '
      'L1000 landmark drug signatures using 1-based bin_chen RGES; distinct from DEG '
      'on non-cancer case studies whose full DEG tables include non-significant genes, '
      'and structurally identical to DEG on TCGA where inputs are pre-filtered at '
      'padj < 0.001, |log2FC| > 1.5.',
      ['DEG_sig', '<disease>_degsig', 'significant-DEG']),
-    ('DEG__binchen_r', 'DEG',
+    ('DEG__binchen_r', 'DEG', False,
      'Full disease DEGs scored with the dose/time offset indexing of the original '
      'Chen 2017 R implementation (srges_diff_mode="binchen_r"), which assigns the '
      'high-dose/6 h offset to low-dose/24 h instances and the high-dose/24 h offset '
      'to high-dose/6 h instances.',
      ['DEG__binchen_r', 'DEG (binchen_r)', 'srges_diff_mode=binchen_r']),
-    ('mith', 'MITHrIL',
+    ('mith', 'MITHrIL', False,
      'MITHrIL network-propagated node perturbations over all pathway genes '
      '(cs_mith=1, cs_on_LM=0, CS_ON_PATHWAYS=0).',
      ['mith', 'MITHrIL', 'mith_nodes', 'cs_mith=1, cs_on_LM=0, CS_ON_PATHWAYS=0']),
-    ('mith_LM', 'MITHrIL',
+    ('mith_LM', 'MITHrIL', False,
      'MITHrIL node perturbations restricted to the 978 LINCS landmark genes at the '
      'Connectivity Score stage (cs_mith=1, cs_on_LM=1, CS_ON_PATHWAYS=0).',
      ['mith_LM', 'MITHrIL_LM', 'cs_mith=1, cs_on_LM=1, CS_ON_PATHWAYS=0']),
-    ('mith_pw', 'MITHrIL',
+    ('mith_pw', 'MITHrIL', False,
      'MITHrIL pathway-level total accumulation over all KEGG/Reactome pathways '
      '(cs_mith=1, CS_ON_PATHWAYS=1).',
      ['mith_pw', 'MITHrIL_pathways', 'cs_mith=1, CS_ON_PATHWAYS=1']),
-    ('mith_pw_filt', 'MITHrIL',
+    ('mith_pw_filt', 'MITHrIL', False,
      'MITHrIL pathway-level perturbations after the structural pathway filter '
      '(global/overview KEGG maps, Reactome top-level pathways and pathways above '
      '300 nodes removed).',
      ['mith_pw_filt', '<disease>_pwfilt', 'filtered mith_pw']),
-    ('mith_sig', 'MITHrIL',
+    ('mith_sig', 'MITHrIL', False,
      'MITHrIL full-network perturbations filtered on both the disease and the drug '
      'side to the significant disease DEGs (adjusted p <= 0.05) before the '
      'Connectivity Score.',
      ['mith_sig', 'mith significant-DEG filtered']),
+    ('mith_LMdisease', 'MITHrIL', True,
+     'MITHrIL full-network node perturbations propagated from a disease signature '
+     'pre-filtered to the 978 LINCS landmark genes (<disease>_LM, '
+     'cs_mith=1, cs_on_LM=0, CS_ON_PATHWAYS=0).',
+     ['mith_LMdisease', '<disease>_LM', 'mith (LMdisease)',
+      'cs_mith=1, cs_on_LM=0, CS_ON_PATHWAYS=0']),
+    ('mith_LM_LMdisease', 'MITHrIL', True,
+     'MITHrIL landmark-node perturbations propagated from a disease signature '
+     'pre-filtered to the 978 LINCS landmark genes (<disease>_LM, '
+     'cs_mith=1, cs_on_LM=1, CS_ON_PATHWAYS=0).',
+     ['mith_LM_LMdisease', '<disease>_LM', 'mith_LM (LMdisease)',
+      'cs_mith=1, cs_on_LM=1, CS_ON_PATHWAYS=0']),
+    ('mith_pw_LMdisease', 'MITHrIL', True,
+     'MITHrIL pathway-level perturbations propagated from a disease signature '
+     'pre-filtered to the 978 LINCS landmark genes (<disease>_LM, '
+     'cs_mith=1, CS_ON_PATHWAYS=1).',
+     ['mith_pw_LMdisease', '<disease>_LM', 'mith_pw (LMdisease)',
+      'cs_mith=1, CS_ON_PATHWAYS=1']),
 ]
 
 SUMMARIES = [
@@ -198,48 +219,38 @@ SUMMARIES = [
 ]
 
 DISEASES = [
-    # (id, short, group, is_cancer, is_lmdis, base description, synonyms)
-    ('BRCA_LumA', 'BRCA_LumA', 'TCGA cancer (full DEGs)', True, False,
+    # (id, short, group, is_cancer, base description, synonyms)
+    ('BRCA_LumA', 'BRCA_LumA', 'TCGA cancer', True,
      'TCGA Luminal A breast cancer (LumA tumours vs normal); IC50 validation on MCF7.',
      ['BRCA_LumA', 'BRCA_LumA__MCF7__SD8', 'brca_lumA', 'BRCA_LumA_pwfilt']),
-    ('BRCA', 'BRCA (bulk)', 'TCGA cancer (full DEGs)', True, False,
+    ('BRCA', 'BRCA (bulk)', 'TCGA cancer', True,
      'TCGA bulk breast cancer (Chen 2017 signature); IC50 validation on MCF7.',
-     ['BRCA', 'BRCA__MCF7__SD8', 'BRCA_pwfilt']),
-    ('LIHC', 'LIHC', 'TCGA cancer (full DEGs)', True, False,
+     ['BRCA', 'BRCA__MCF7__SD8', 'BRCA_pwfilt', 'BRCA_LM']),
+    ('LIHC', 'LIHC', 'TCGA cancer', True,
      'TCGA liver hepatocellular carcinoma; IC50 validation on HUH7 and HEPG2.',
-     ['LIHC', 'LIHC__HUH7__ChEMBL37', 'LIHC__HEPG2__SD8', 'LIHC_pwfilt']),
-    ('COAD', 'COAD', 'TCGA cancer (full DEGs)', True, False,
+     ['LIHC', 'LIHC__HUH7__ChEMBL37', 'LIHC__HEPG2__SD8', 'LIHC_pwfilt', 'LIHC_LM']),
+    ('COAD', 'COAD', 'TCGA cancer', True,
      'TCGA colorectal adenocarcinoma; IC50 validation on HT29.',
-     ['COAD', 'COAD__HT29__SD8', 'COAD_pwfilt']),
-    ('BRCA_LM', 'BRCA_LM', 'TCGA landmark disease signature', True, True,
-     'TCGA BRCA disease signature restricted to the 978 landmark genes before '
-     'propagation and scoring; IC50 validation on MCF7.',
-     ['BRCA_LM', 'BRCA (LMdisease)', 'mith_LMdisease']),
-    ('LIHC_LM', 'LIHC_LM', 'TCGA landmark disease signature', True, True,
-     'TCGA LIHC disease signature restricted to the 978 landmark genes before '
-     'propagation and scoring; IC50 validation on HEPG2.',
-     ['LIHC_LM', 'LIHC (LMdisease)', 'mith_LMdisease']),
-    ('COAD_LM', 'COAD_LM', 'TCGA landmark disease signature', True, True,
-     'TCGA COAD disease signature restricted to the 978 landmark genes before '
-     'propagation and scoring; IC50 validation on HT29.',
-     ['COAD_LM', 'COAD (LMdisease)', 'mith_LMdisease']),
-    ('asthma_GSE152004', 'Asthma', 'Non-cancer case studies', False, False,
+     ['COAD', 'COAD__HT29__SD8', 'COAD_pwfilt', 'COAD_LM']),
+    ('asthma_GSE152004', 'Asthma', 'Non-cancer case studies', False,
      'Asthma (GSE152004 nasal airway epithelium); benchmark against approved drugs.',
      ['asthma_GSE152004', 'Asthma', 'asthma_GSE152004_pwfilt']),
-    ('ipf', 'IPF', 'Non-cancer case studies', False, False,
+    ('ipf', 'IPF', 'Non-cancer case studies', False,
      'Idiopathic pulmonary fibrosis; benchmark against approved drugs.',
      ['ipf', 'IPF', 'ipf_pwfilt']),
-    ('als_NYGC', 'ALS (NYGC)', 'Non-cancer case studies', False, False,
+    ('als_NYGC', 'ALS (NYGC)', 'Non-cancer case studies', False,
      'Amyotrophic lateral sclerosis (NYGC post-mortem cortex); benchmark against '
      'approved drugs.',
      ['als_NYGC', 'ALS', 'als_NYGC_pwfilt']),
-    ('stan_als_tdp43', 'ALS iPSC TDP-43', 'Non-cancer case studies', False, False,
+    ('stan_als_tdp43', 'ALS iPSC TDP-43', 'Non-cancer case studies', False,
      'iPSC TDP-43 ALS model, TvY and NvEV contrasts; no drug benchmark defined yet.',
      ['stan_als_tdp43_TvY', 'stan_als_tdp43_NvEV']),
-    ('mir29_antagomir', 'miR-29 antagomir', 'Non-cancer case studies', False, False,
+    ('mir29_antagomir', 'miR-29 antagomir', 'Non-cancer case studies', False,
      'miR-29 antagomir case study; mouse-to-human ortholog mapping available.',
      ['mir29_antagomir', 'mir29']),
 ]
+
+CORE_7_DISEASES = ('BRCA_LumA', 'BRCA', 'LIHC', 'COAD') + CASE_STUDY_SLUGS
 
 # Disk collapse name -> canonical summary, per table family.
 TCGA_COLLAPSE = {
@@ -559,13 +570,13 @@ def _registry_rep(row):
 # Applicability
 # ---------------------------------------------------------------------------
 
-def not_applicable_reason(rep, summ, is_cancer, is_lmdis):
+def not_applicable_reason(rep, summ, is_cancer, dis_id=None):
     """Why a (representation, summarization, disease) cell cannot exist, or None."""
     if rep == 'BinChen2017_published':
         if summ != 'wsRGES_chen2017w':
             return ('The published Chen 2017 scores exist only in their weighted '
                     'all-line form; no other summarization was released.')
-        if not is_cancer or is_lmdis:
+        if not is_cancer:
             return ('Published Chen 2017 scores exist only for the TCGA bulk cancer '
                     'signatures (BRCA, LIHC, COAD; the LumA panel is scored against '
                     'the BRCA table).')
@@ -580,22 +591,9 @@ def not_applicable_reason(rep, summ, is_cancer, is_lmdis):
                 'identical to DEG.')
     if rep == 'DEG_sig':
         if is_cancer:
-            if is_lmdis:
-                return ('identical to DEG: TCGA inputs pre-filtered at '
-                        'padj < 0.001, |log2FC| > 1.5; without network propagation, '
-                        'landmark restriction also leaves scores unchanged.')
             return ('identical to DEG: TCGA inputs pre-filtered at '
                     'padj < 0.001, |log2FC| > 1.5.')
-        if summ in ('srges', 'srges_71off', 'best', 'wsRGES_chen2017w'):
-            return (f'{summ} needs a single matched cancer cell line or the Chen 2017 '
-                    'TCGA cell-line weights, which are not defined for a non-cancer '
-                    'disease.')
         return None
-    if is_lmdis and rep in ('DEG', 'DEG_LM', 'DEG__binchen_r'):
-        return ('Without network propagation, restricting the disease signature to '
-                'the landmark genes leaves the score unchanged, because the drug '
-                'profiles are landmark-only: identical to the same model on the '
-                'full disease signature.')
     if rep == 'DEG_LM' and summ != 'TSR':
         return ('Per-instance drug profiles are landmark-only, so restricting the '
                 'disease signature to the landmark genes at the scoring stage leaves '
@@ -712,19 +710,19 @@ def build_matrix():
         }
 
     rows = []
-    for rep, family, rep_desc, rep_syns in REPS:
+    for rep, family, is_lmdis, rep_desc, rep_syns in REPS:
         for summ, summ_desc, summ_syns in SUMMARIES:
             cells = {}
-            for (dis_id, _short, _grp, is_cancer, is_lmdis, _desc, dis_syns) in DISEASES:
-                reason = not_applicable_reason(rep, summ, is_cancer, is_lmdis)
+            for (dis_id, _short, _grp, is_cancer, _desc, dis_syns) in DISEASES:
+                reason = not_applicable_reason(rep, summ, is_cancer, dis_id)
                 syns = list(dict.fromkeys(rep_syns + summ_syns + dis_syns))
                 if reason:
                     cells[dis_id] = _cell('na', details=reason, sub_label='N/A',
                                           synonyms=syns)
-                elif is_cancer and not is_lmdis:
-                    cells[dis_id] = _tcga_cell(dis_id, rep, summ, src, raw_idx, syns)
                 elif is_lmdis:
                     cells[dis_id] = _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns)
+                elif is_cancer:
+                    cells[dis_id] = _tcga_cell(dis_id, rep, summ, src, raw_idx, syns)
                 elif dis_id in CASE_STUDY_SLUGS:
                     cells[dis_id] = _case_study_cell(dis_id, rep, summ, src, raw_idx, syns)
                 elif dis_id == 'stan_als_tdp43':
@@ -736,6 +734,7 @@ def build_matrix():
                 'id': f'{rep}|{summ}',
                 'label': f'{rep} | {summ}',
                 'rep': rep, 'summary': summ, 'family': family,
+                'is_lmdis': is_lmdis,
                 'rep_desc': rep_desc, 'summ_desc': summ_desc,
                 'synonyms': list(dict.fromkeys(rep_syns + summ_syns)),
                 'cells': cells,
@@ -772,7 +771,7 @@ def _disease_meta(src):
     """Disease columns, with the benchmark sizes read from the positives/pool tables."""
     pool = src['s3_pool']
     meta = []
-    for (dis_id, short, grp, is_cancer, is_lmdis, desc, syns) in DISEASES:
+    for (dis_id, short, grp, is_cancer, desc, syns) in DISEASES:
         extra = ''
         sub = pool[pool['disease'] == dis_id]
         if len(sub):
@@ -784,13 +783,13 @@ def _disease_meta(src):
                 if len(shared):
                     extra += f', {int(shared.max())} in the shared universe'
                 extra += '.'
-        elif is_cancer and not is_lmdis:
+        elif is_cancer:
             n_ic50 = src['s7'][src['s7']['cancer'] == dis_id]['n_drugs']
             if len(n_ic50):
                 extra = (f' IC50-overlapping drugs per panel: '
                          f'{int(n_ic50.min())}–{int(n_ic50.max())}.')
         meta.append({'id': dis_id, 'short': short, 'group': grp,
-                     'is_cancer': is_cancer, 'is_lmdis': is_lmdis,
+                     'is_cancer': is_cancer,
                      'desc': desc + extra, 'synonyms': syns})
     return meta
 
@@ -917,21 +916,24 @@ def _tcga_cell(dis_id, rep, summ, src, raw_idx, syns):
 
 
 def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
-    """BRCA_LM / LIHC_LM / COAD_LM: landmark disease signature before propagation."""
-    cancer = dis_id[:-3]
-    config = f'{rep}_LMdisease'
+    """Landmark-disease MITHrIL representation (*_LMdisease) on a biological disease."""
+    assert rep.endswith('_LMdisease'), f'unexpected LMdisease rep: {rep}'
+    base_rep = rep[:-len('_LMdisease')]
+    config = rep
+    lm_dis_id = f'{dis_id}_LM'
     collapse = TCGA_COLLAPSE.get(summ)
-    n_ranked = src['tcga_counts'].get((cancer, config, collapse)) if collapse else None
+    n_ranked = src['tcga_counts'].get((dis_id, config, collapse)) if collapse else None
+    syns_out = list(dict.fromkeys(syns + ([f'{config} | {collapse}'] if collapse else [])))
 
     files = []
     if n_ranked is not None:
-        files.append(src['tcga_source'][(cancer, config, collapse)])
+        files.append(src['tcga_source'][(dis_id, config, collapse)])
 
     s7 = src['s7']
     s7d = src['s7d']
-    ev_s7 = s7[(s7['cancer'] == cancer) & (s7['config'] == config) &
+    ev_s7 = s7[(s7['cancer'] == dis_id) & (s7['config'] == config) &
                (s7['collapse'] == collapse)] if collapse else s7.iloc[:0]
-    ev_s7d = s7d[(s7d['cancer'] == cancer) & (s7d['config'] == config) &
+    ev_s7d = s7d[(s7d['cancer'] == dis_id) & (s7d['config'] == config) &
                  (s7d['collapse'] == collapse)] if collapse else s7d.iloc[:0]
     if len(ev_s7) and len(ev_s7d):
         ev = pd.concat([ev_s7, ev_s7d], ignore_index=True).drop_duplicates(
@@ -947,32 +949,33 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
 
     # Check whether per-drug scores were recomputed under the 1-based rank convention.
     chk = src['lmdis_checks']
-    recomputed_1based = bool(len(chk[(chk['cancer'] == cancer) &
+    recomputed_1based = bool(len(chk[(chk['cancer'] == dis_id) &
                                      (chk['config'] == config) &
                                      (chk['written'] == True)]))
 
-    # The landmark-disease runs are single matched-cell-line runs, so they can only
-    # support the matched-line summarizations.
-    raw = lm_runs.get((dis_id, rep)) if summ in ('srges', 'best') else None
+    # The landmark-disease runs on disk (<dis_id>_LM) are single matched-cell-line runs,
+    # so they can only support the matched-line summarizations.
+    raw = lm_runs.get((lm_dis_id, base_rep)) if summ in ('srges', 'best') else None
     n_lines = len(raw['drug_runs']) if raw else None
     eff_ks = '1-based' if (recomputed_1based and n_ranked is not None) else (
         raw['ks'] if raw else '')
     notes = ''
     if raw:
-        notes = (f'raw CS on disk: {raw["n_runs"]} run on {", ".join(raw["drug_runs"])} '
-                 f'({raw["ks"]} rank convention)')
+        run_word = 'run' if raw['n_runs'] == 1 else 'runs'
+        notes = (f'raw CS on disk ({lm_dis_id}): {raw["n_runs"]} {run_word} on '
+                 f'{", ".join(raw["drug_runs"])} ({raw["ks"]} rank convention)')
         if recomputed_1based and n_ranked is not None:
             notes += '; per-drug scores and evaluation recomputed under 1-based rank convention'
-        files.append(f'logs/cs_runs.tsv ({raw["n_runs"]} runs, '
+        files.append(f'logs/cs_runs.tsv ({raw["n_runs"]} {run_word}, '
                      f'latest {raw["latest"]:%Y-%m-%d}, {raw["run_id"]})')
 
     if len(ev):
-        auc_map = _lookup_t3_auc(src['t3_auc'], cancer, config, collapse)
+        auc_map = _lookup_t3_auc(src['t3_auc'], dis_id, config, collapse)
         parts, best, primary_auc_note, fallback_auc_note = [], None, None, None
         for _, r in _sort_tcga_panels(ev).iterrows():
             rho = float(r['spearman_r']) if pd.notna(r['spearman_r']) else None
             panel_id = str(r['panel'])
-            panel = panel_id.replace(f'{cancer}__', '').replace('__', ' ')
+            panel = panel_id.replace(f'{dis_id}__', '').replace('__', ' ')
             auc_val, panel_role = auc_map.get(panel_id, (None, ''))
             seg = f'{panel}: {int(r["n_drugs"])} IC50 drugs'
             if rho is not None:
@@ -1001,7 +1004,7 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
                      n_cell_lines=n_lines, ks_convention=eff_ks,
                      sub_label=f'{n_eval} IC50',
                      details='IC50 correlation & ROC/AUC — ' + ' | '.join(parts),
-                     synonyms=syns + [config], files=files, notes=notes)
+                     synonyms=syns_out, files=files, notes=notes)
 
     if n_ranked is not None:
         return _cell('run_only', n_ranked=n_ranked,
@@ -1010,7 +1013,7 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
                      sub_label='ranked only',
                      details=(f'Per-drug scores computed for {_fmt(n_ranked)} drugs; '
                               f'no IC50 correlation computed for this model.'),
-                     synonyms=syns + [config], files=files, notes=notes)
+                     synonyms=syns_out, files=files, notes=notes)
 
     if raw:
         return _cell('raw_cs', n_raw_cs_runs=raw['n_runs'], n_cell_lines=n_lines,
@@ -1020,9 +1023,9 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
                      details=(f'Raw Connectivity Score runs exist ({raw["n_runs"]} runs, '
                               f'latest {raw["latest"]:%Y-%m-%d}); not collapsed into '
                               f'per-drug "{summ}" scores.'),
-                     synonyms=syns + [config], files=files, notes=notes)
+                     synonyms=syns_out, files=files, notes=notes)
 
-    return _cell('not_run', details=f'Not run for {dis_id}.', synonyms=syns + [config])
+    return _cell('not_run', details=f'Not run for {dis_id}.', synonyms=syns_out)
 
 
 def _case_study_cell(dis_id, rep, summ, src, raw_idx, syns):
@@ -1220,11 +1223,11 @@ def _registry_only_cell(dis_id, rep, summ, src, other_runs, syns):
 # Outputs
 # ---------------------------------------------------------------------------
 
-TSV_COLUMNS = ['model_id', 'representation', 'summarization', 'disease', 'status',
-               'is_run', 'is_evaluated', 'n_drugs_ranked', 'n_drugs_evaluated',
-               'n_positives_or_ic50', 'metric_name', 'metric_value', 'metric_panel',
-               'n_raw_cs_runs', 'n_cell_lines', 'ks_convention', 'synonyms',
-               'source_files', 'notes']
+TSV_COLUMNS = ['model_id', 'representation', 'summarization', 'is_lmdis',
+               'disease', 'status', 'is_run', 'is_evaluated', 'n_drugs_ranked',
+               'n_drugs_evaluated', 'n_positives_or_ic50', 'metric_name',
+               'metric_value', 'metric_panel', 'n_raw_cs_runs', 'n_cell_lines',
+               'ks_convention', 'synonyms', 'source_files', 'notes']
 
 
 def to_table(data):
@@ -1234,7 +1237,9 @@ def to_table(data):
             c = r['cells'][d['id']]
             records.append({
                 'model_id': r['id'], 'representation': r['rep'],
-                'summarization': r['summary'], 'disease': d['id'],
+                'summarization': r['summary'],
+                'is_lmdis': bool(r['is_lmdis']),
+                'disease': d['id'],
                 'status': c['status'],
                 'is_run': c['status'] in ('eval', 'run_only'),
                 'is_evaluated': c['status'] == 'eval',
@@ -1359,6 +1364,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </select>
   </label>
   <label>Search: <input type="text" id="f-search" placeholder="e.g. mith_pw_filt, TSR, best" /></label>
+  <label><input type="checkbox" id="chk-lmdis"> Include LMdisease</label>
   <div class="legend">
     <span class="lg-item"><span class="lg-dot" style="background:var(--ev-bg);color:var(--ev-fg);border:1px solid var(--ev-bd)">&#10003;</span> Evaluated</span>
     <span class="lg-item"><span class="lg-dot" style="background:var(--ro-bg);color:var(--ro-fg);border:1px solid var(--ro-bd)">&#9679;</span> Ranked only</span>
@@ -1374,29 +1380,51 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <script>
 const DATA = __DATA_JSON__;
 
-document.getElementById('subtitle').textContent =
-  `Generated ${DATA.generated_at} from the live tables and registries • ${DATA.rows.length} models × ${DATA.diseases.length} diseases • hover a row or cell for definitions, counts and file paths`;
-
-document.getElementById('stats').innerHTML = `
-  <span class="pill ev">&#10003; Evaluated: ${DATA.counts.eval}</span>
-  <span class="pill ro">&#9679; Ranked only: ${DATA.counts.run_only}</span>
-  <span class="pill raw">&#9680; Raw CS only: ${DATA.counts.raw_cs}</span>
-  <span class="pill no">&#10007; Not run: ${DATA.counts.not_run}</span>
-  <span class="pill">&mdash; Not applicable: ${DATA.counts.na}</span>
-`;
-
-const families = [...new Set(DATA.rows.map(r => r.family))];
-const reps = [...new Set(DATA.rows.map(r => r.rep))];
 const summs = [...new Set(DATA.rows.map(r => r.summary))];
-document.querySelector('#f-family option').textContent = `All (${DATA.rows.length} models)`;
-document.querySelector('#f-mode option').textContent = `Show all ${DATA.rows.length} models`;
-families.forEach(v => { const o = document.createElement('option'); o.value = v;
-  o.textContent = v + ' (' + DATA.rows.filter(r => r.family === v).length + ')';
-  document.getElementById('f-family').appendChild(o); });
-reps.forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v;
-  document.getElementById('f-rep').appendChild(o); });
 summs.forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v;
   document.getElementById('f-summ').appendChild(o); });
+
+function activeRows() {
+  const incLmdis = document.getElementById('chk-lmdis').checked;
+  return DATA.rows.filter(r => incLmdis || !r.is_lmdis);
+}
+
+function syncFilterOptions() {
+  const base = activeRows();
+  const famSel = document.getElementById('f-family');
+  const prevFam = famSel.value;
+  const families = [...new Set(base.map(r => r.family))];
+  famSel.innerHTML = '';
+  const allFam = document.createElement('option');
+  allFam.value = 'ALL';
+  allFam.textContent = `All (${base.length} models)`;
+  famSel.appendChild(allFam);
+  families.forEach(v => {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = `${v} (${base.filter(r => r.family === v).length})`;
+    famSel.appendChild(o);
+  });
+  famSel.value = families.includes(prevFam) ? prevFam : 'ALL';
+
+  const repSel = document.getElementById('f-rep');
+  const prevRep = repSel.value;
+  const reps = [...new Set(base.map(r => r.rep))];
+  repSel.innerHTML = '';
+  const allRep = document.createElement('option');
+  allRep.value = 'ALL';
+  allRep.textContent = 'All';
+  repSel.appendChild(allRep);
+  reps.forEach(v => {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = v;
+    repSel.appendChild(o);
+  });
+  repSel.value = reps.includes(prevRep) ? prevRep : 'ALL';
+
+  document.querySelector('#f-mode option[value="ALL"]').textContent = `Show all ${base.length} models`;
+}
 
 let sortCol = null, sortDir = -1;
 const tt = document.getElementById('tooltip');
@@ -1429,13 +1457,15 @@ const stLabel = { eval: '✓ Rankings and benchmark metric computed',
   not_run: '✗ Not run', na: '— Not applicable' };
 
 function render() {
+  const incLmdis = document.getElementById('chk-lmdis').checked;
+  const baseRows = activeRows();
   const fam = document.getElementById('f-family').value;
   const rep = document.getElementById('f-rep').value;
   const summ = document.getElementById('f-summ').value;
   const mode = document.getElementById('f-mode').value;
   const q = document.getElementById('f-search').value.trim().toLowerCase();
 
-  let rows = DATA.rows.filter(r => {
+  let rows = baseRows.filter(r => {
     if (fam !== 'ALL' && r.family !== fam) return false;
     if (rep !== 'ALL' && r.rep !== rep) return false;
     if (summ !== 'ALL' && r.summary !== summ) return false;
@@ -1449,6 +1479,22 @@ function render() {
     }
     return true;
   });
+
+  const visCounts = { eval: 0, run_only: 0, raw_cs: 0, not_run: 0, na: 0 };
+  rows.forEach(r => {
+    DATA.diseases.forEach(d => { visCounts[r.cells[d.id].status]++; });
+  });
+  const totalCells = rows.length * DATA.diseases.length;
+  document.getElementById('subtitle').textContent =
+    `Generated ${DATA.generated_at} from the live tables and registries • ${rows.length} models × ${DATA.diseases.length} diseases (${fmtNum(totalCells)} cells${incLmdis ? ', incl. LMdisease' : ''}) • hover a row or cell for definitions, counts and file paths`;
+  document.getElementById('stats').innerHTML = `
+    <span class="pill">${rows.length} models · ${fmtNum(totalCells)} cells</span>
+    <span class="pill ev">&#10003; Evaluated: ${visCounts.eval}</span>
+    <span class="pill ro">&#9679; Ranked only: ${visCounts.run_only}</span>
+    <span class="pill raw">&#9680; Raw CS only: ${visCounts.raw_cs}</span>
+    <span class="pill no">&#10007; Not run: ${visCounts.not_run}</span>
+    <span class="pill">&mdash; Not applicable: ${visCounts.na}</span>
+  `;
 
   if (sortCol) {
     rows = [...rows].sort((a, b) => {
@@ -1468,7 +1514,7 @@ function render() {
   const tbl = document.getElementById('matrix');
   let html = '<thead><tr class="grp-row"><th class="sticky-col">Model (representation | summarization)</th>';
   groups.forEach(g => { html += `<th colspan="${g.count}">${escHtml(g.name)}</th>`; });
-  html += '</tr><tr class="col-row"><th class="sticky-col" data-sort="__RESET__">Showing ' + rows.length + ' / ' + DATA.rows.length + ' models (click to reset sort)</th>';
+  html += '</tr><tr class="col-row"><th class="sticky-col" data-sort="__RESET__">Showing ' + rows.length + ' / ' + baseRows.length + ' models (click to reset sort)</th>';
   DATA.diseases.forEach(d => {
     const arrow = sortCol === d.id ? (sortDir < 0 ? ' ▼' : ' ▲') : '';
     html += `<th data-sort="${escAttr(d.id)}" data-dis="${escAttr(d.id)}">${escHtml(d.short)}${arrow}</th>`;
@@ -1540,8 +1586,10 @@ function render() {
   });
 }
 
+document.getElementById('chk-lmdis').onchange = () => { syncFilterOptions(); render(); };
 ['f-family', 'f-rep', 'f-summ', 'f-mode'].forEach(id => document.getElementById(id).onchange = render);
 document.getElementById('f-search').oninput = render;
+syncFilterOptions();
 render();
 </script>
 </body>
@@ -1577,7 +1625,45 @@ def main():
     assert table[table['status'] == 'raw_cs']['n_drugs_ranked'].isna().all(), \
         'a raw_cs cell carries a ranked-drug count'
 
-    # Verify DEG_sig and DEG case-study full/shared counts match and shared <= full.
+    # Verify TSV matches HTML JSON payload cell-by-cell across the entire matrix.
+    tsv_idx = table.set_index(['model_id', 'disease'])
+    n_mismatches = 0
+    for r in data['rows']:
+        for d in data['diseases']:
+            c = r['cells'][d['id']]
+            row = tsv_idx.loc[(r['id'], d['id'])]
+            mv_ok = (pd.isna(row['metric_value']) and c['metric_value'] is None) or (
+                pd.notna(row['metric_value']) and c['metric_value'] is not None
+                and abs(float(row['metric_value']) - float(c['metric_value'])) <= 1e-12
+            )
+            nr_ok = (pd.isna(row['n_drugs_ranked']) and c['n_ranked'] is None) or (
+                pd.notna(row['n_drugs_ranked']) and c['n_ranked'] is not None
+                and int(row['n_drugs_ranked']) == int(c['n_ranked'])
+            )
+            ne_ok = (pd.isna(row['n_drugs_evaluated']) and c['n_evaluated'] is None) or (
+                pd.notna(row['n_drugs_evaluated']) and c['n_evaluated'] is not None
+                and int(row['n_drugs_evaluated']) == int(c['n_evaluated'])
+            )
+            if not (bool(row['is_lmdis']) == bool(r['is_lmdis'])
+                    and str(row['status']) == c['status']
+                    and str(row['metric_panel']) == c['metric_panel']
+                    and mv_ok and nr_ok and ne_ok):
+                n_mismatches += 1
+    assert n_mismatches == 0, f'{n_mismatches} TSV-vs-HTML cell mismatches'
+
+    # Verify shared_n <= full_n on every evaluated case-study cell, plus DEG_sig vs DEG parity.
+    for r in data['rows']:
+        for slug in CASE_STUDY_SLUGS:
+            c = r['cells'][slug]
+            if c['status'] != 'eval':
+                continue
+            m_f = re.search(r'full universe: ([\d,]+) ranked', c['details'])
+            m_s = re.search(r'shared universe: ([\d,]+) ranked', c['details'])
+            assert m_f and m_s, f'missing universe counts in {slug} {r["id"]}'
+            fn = int(m_f.group(1).replace(',', ''))
+            sn = int(m_s.group(1).replace(',', ''))
+            assert sn <= fn, f'{slug} {r["id"]}: shared_n ({sn}) > full_n ({fn})'
+
     by_id = {r['id']: r for r in data['rows']}
     for summ in ('wsRGES', 'sRGES', 'topline_wsRGES', 'topline_sRGES', 'best_all', 'TSR'):
         for slug in CASE_STUDY_SLUGS:
@@ -1586,30 +1672,27 @@ def main():
             assert c_sig['n_ranked'] == c_deg['n_ranked'], (
                 f'{slug} {summ}: DEG_sig n_ranked={c_sig["n_ranked"]} != DEG {c_deg["n_ranked"]}'
             )
-            m_sig_f = re.search(r'full universe: ([\d,]+) ranked', c_sig['details'])
             m_sig_s = re.search(r'shared universe: ([\d,]+) ranked', c_sig['details'])
             m_deg_s = re.search(r'shared universe: ([\d,]+) ranked', c_deg['details'])
-            assert m_sig_f and m_sig_s and m_deg_s, f'missing universe counts in {slug} {summ}'
-            fn = int(m_sig_f.group(1).replace(',', ''))
+            assert m_sig_s and m_deg_s, f'missing shared counts in {slug} {summ}'
             sn = int(m_sig_s.group(1).replace(',', ''))
             deg_sn = int(m_deg_s.group(1).replace(',', ''))
-            assert sn <= fn, f'{slug} DEG_sig|{summ}: shared_n ({sn}) > full_n ({fn})'
             assert sn == deg_sn, f'{slug} {summ}: DEG_sig shared_n ({sn}) != DEG ({deg_sn})'
 
     # Structural and domain invariants.
+    assert not table['disease'].str.endswith('_LM').any(), \
+        'diseases must be biological diseases/subtypes, never *_LM columns'
+    assert not (table['is_lmdis'] & table['representation'].str.startswith('DEG')).any(), \
+        'DEG landmark-disease variants must not appear as distinct representations'
     pub_active = table[(table['representation'] == 'BinChen2017_published')
                        & (table['status'] != 'na')]
     assert set(pub_active['summarization']) == {'wsRGES_chen2017w'}, \
         'BinChen2017_published must map exclusively to wsRGES_chen2017w'
     assert pub_active['source_files'].str.contains('lincs_cancer_sRGES.csv').all(), \
         'BinChen2017_published must cite lincs_cancer_sRGES.csv'
-    assert (table[(table['disease'].str.endswith('_LM'))
-                  & (table['representation'].isin(['DEG', 'DEG_LM', 'DEG_sig', 'DEG__binchen_r']))]
-            ['status'] == 'na').all(), \
-        'DEG variants on landmark-only disease signatures must be na'
+    cancer_ids = [d[0] for d in DISEASES if d[3]]
     assert (table[(table['representation'] == 'DEG_sig')
-                  & (table['disease'].isin(['BRCA_LumA', 'BRCA', 'LIHC', 'COAD',
-                                            'BRCA_LM', 'LIHC_LM', 'COAD_LM']))]
+                  & (table['disease'].isin(cancer_ids))]
             ['status'] == 'na').all(), \
         'DEG_sig on TCGA cancer panels must be na (identical to pre-filtered DEG)'
     deg_sig_cs = table[(table['representation'] == 'DEG_sig')
@@ -1629,9 +1712,26 @@ def main():
         'stan_als_tdp43 TSR cells must be run_only (un-evaluated)'
     assert (stan_tsr['ks_convention'] == '0-based').all(), \
         'stan_als_tdp43 TSR cells must retain the 0-based rank-convention flag'
-    lmdis_eval = table[(table['disease'].str.endswith('_LM'))
-                       & (table['status'] == 'eval')]
-    assert (lmdis_eval['ks_convention'] == '1-based').all(), \
+
+    # Core 7 diseases on standard (non-LMdisease) models must have zero remaining gaps.
+    core7_std = table[(~table['is_lmdis']) & (table['disease'].isin(CORE_7_DISEASES))]
+    for gap_status in ('run_only', 'raw_cs', 'not_run'):
+        n_gap = int((core7_std['status'] == gap_status).sum())
+        assert n_gap == 0, f'core 7 standard models have {n_gap} {gap_status} cells'
+
+    # All *_LMdisease matched-line (srges, best) cells on BRCA, LIHC, COAD must be eval (1-based).
+    lmdis_reps = [r[0] for r in REPS if r[2]]
+    lmdis_cancers = ('BRCA', 'LIHC', 'COAD')
+    lmdis_summs = ('srges', 'best')
+    lmdis_target = table[(table['representation'].isin(lmdis_reps))
+                         & (table['disease'].isin(lmdis_cancers))
+                         & (table['summarization'].isin(lmdis_summs))]
+    n_expected_lmdis = len(lmdis_reps) * len(lmdis_cancers) * len(lmdis_summs)
+    assert len(lmdis_target) == n_expected_lmdis, \
+        f'expected {n_expected_lmdis} LMdisease target cells, got {len(lmdis_target)}'
+    assert (lmdis_target['status'] == 'eval').all(), \
+        'all *_LMdisease (BRCA, LIHC, COAD) x (srges, best) cells must be eval'
+    assert (lmdis_target['ks_convention'] == '1-based').all(), \
         'recomputed landmark-disease evaluated cells must report 1-based rank convention'
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1648,9 +1748,19 @@ def main():
         written.append(mirror)
 
     rec = data['reconciliation']
-    print(f'Models: {len(data["rows"])} | Diseases: {len(data["diseases"])} | '
-          f'Cells: {n_cells}')
-    print('Status counts: ' + ', '.join(f'{s}={data["counts"][s]}' for s in STATUSES))
+    std_table = table[~table['is_lmdis']]
+    n_std_models = int(sum(1 for r in data['rows'] if not r['is_lmdis']))
+    n_lmdis_models = int(sum(1 for r in data['rows'] if r['is_lmdis']))
+    print(f'Models: {len(data["rows"])} ({n_std_models} standard + {n_lmdis_models} LMdisease) | '
+          f'Diseases: {len(data["diseases"])} | Cells: {n_cells}')
+    print('All-models counts: ' + ', '.join(f'{s}={data["counts"][s]}' for s in STATUSES))
+    print('Default view (non-LMdisease, '
+          f'{len(std_table)} cells): '
+          + ', '.join(f'{s}={int((std_table["status"] == s).sum())}' for s in STATUSES))
+    print(f'Core {len(CORE_7_DISEASES)} diseases (non-LMdisease, {len(core7_std)} cells): '
+          + ', '.join(f'{s}={int((core7_std["status"] == s).sum())}' for s in STATUSES))
+    print(f'LMdisease evaluated target cells: {int((lmdis_target["status"] == "eval").sum())}'
+          f'/{n_expected_lmdis}')
     print(f'Run registry reconciliation: {rec["claimed_runs"]}/{rec["inventory_runs"]} '
           f'current runs accounted for, {rec["unaccounted_run_groups"]} unaccounted groups')
     for p in written:
