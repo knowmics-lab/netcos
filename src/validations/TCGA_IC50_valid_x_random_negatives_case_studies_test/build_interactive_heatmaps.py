@@ -15,8 +15,6 @@ Views included
   prevalence enrichment, depth-controlled logistic regression p-values, and
   per-drug negative-pool percentiles across shared and full universes,
   including profiling-depth baselines.
-- Exploratory Grid Search (Legacy): legacy rank-convention bin_chen TCGA IC50
-  grid runs, retained for exploratory comparison and superseded by Step 7.
 
 Inputs (paths from conf.py)
 ---------------------------
@@ -29,7 +27,6 @@ Inputs (paths from conf.py)
   step3_unified_all_models_positive_percentiles.tsv,
   task3_tcga_ic50_auc_all_models.tsv,
   task3_tcga_ic50_auc_baselines_and_cytotoxic.tsv
-- conf.LOGS_DIR: BinChen2017_chembl_validation_IC50_correlation_runs.tsv
 
 Outputs
 -------
@@ -45,7 +42,6 @@ build_interactive_heatmaps.py
 
 import json
 import math
-import re
 
 import numpy as np
 import pandas as pd
@@ -56,7 +52,6 @@ SLUG = 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
 
 S7_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
 S3_DIR = conf.OOUT_DIR / 'validations' / SLUG
-LOGS_DIR = conf.LOGS_DIR
 OUT_HTML = S3_DIR / 'interactive_heatmaps_step3_and_step7.html'
 MIRROR_HTML = conf.OOUT_DIR / SLUG / 'interactive_heatmaps_step3_and_step7.html'
 
@@ -622,152 +617,6 @@ def build_step3_drug_percentiles():
     return out
 
 
-_RID_DATE_RE = re.compile(r'^(\d{2})_(\d{2})_(\d{4})_')
-
-
-def _run_date_from_id(rid, fallback_dt=''):
-    m = _RID_DATE_RE.match(str(rid))
-    if m:
-        return f'{m.group(3)}-{m.group(2)}-{m.group(1)}'
-    return str(fallback_dt)[:10] if fallback_dt else ''
-
-
-def build_grid_search_data(s7_df):
-    """Exploratory legacy-rank-convention bin_chen grid runs from the IC50 correlation log."""
-    df = pd.read_csv(LOGS_DIR / 'BinChen2017_chembl_validation_IC50_correlation_runs.tsv', sep='\t', dtype=str)
-    sub = df[(df['CS_METHOD'] == 'bin_chen') & (df['datetime'] >= '2026-05-11')].copy()
-
-    def post_cutoff(rid):
-        parts = str(rid).split('_')
-        if len(parts) >= 3 and parts[2].isdigit() and len(parts[2]) == 4:
-            return (int(parts[2]), int(parts[1]), int(parts[0])) >= (2026, 5, 11)
-        return True
-
-    sub = sub[sub['cs_run_id'].map(post_cutoff)].copy()
-    sub['cancer'] = sub['disease_run_id'].str.replace('_LM$', '', regex=True)
-
-    def rep_name(r):
-        m = str(r['cs_mith']) in ('1', '1.0', 'True')
-        lm = str(r['cs_on_LM']) in ('1', '1.0', 'True')
-        pw = str(r['CS_ON_PATHWAYS']) in ('1', '1.0', 'True')
-        if m and pw:
-            return 'mith_pw'
-        if m and lm:
-            return 'mith_LM'
-        if m:
-            return 'mith'
-        return 'DEG_LM' if lm else 'DEG'
-
-    sub['rep'] = sub.apply(rep_name, axis=1)
-    sub['lm_dis'] = sub['landmark_disease'].astype(str).str.lower() == 'true'
-    sub['ic50_scope'] = sub['cell_line_IC50'].apply(lambda x: 'matched' if pd.notna(x) and str(x).strip() != '' else 'all_lines')
-    sub['spearman_r_f'] = pd.to_numeric(sub['spearman_r'], errors='coerce')
-    sub['spearman_p_f'] = pd.to_numeric(sub['spearman_pval'], errors='coerce')
-    sub['n_f'] = pd.to_numeric(sub['n_unique_drugs'], errors='coerce')
-
-    # Read Fig. 4 / lincs_cancer_sRGES.csv matched-line SD8 reference dynamically from the log
-    # before dropping landmark-disease DEG rows.
-    sd5_ref = {}
-    sd5_sub = sub[sub['spearman_r_SD5'].notna() & (sub['ic50_scope'] == 'matched')].copy()
-    sd5_sub['sd5_r'] = pd.to_numeric(sd5_sub['spearman_r_SD5'], errors='coerce')
-    sd5_sub['sd5_n'] = pd.to_numeric(sd5_sub['n_overlap_BC_SD5'], errors='coerce')
-    for c in ('BRCA', 'LIHC', 'COAD'):
-        h = sd5_sub[(sd5_sub['cancer'] == c) & sd5_sub['sd5_r'].notna()].sort_values('datetime')
-        if len(h):
-            sd5_ref[c] = (clean(h.iloc[-1]['sd5_r']), clean(h.iloc[-1]['sd5_n']))
-
-    # Drop landmark-disease DEG and DEG_LM rows: without MITHrIL propagation,
-    # landmark-restricted disease signatures are bit-identical to full DEG.
-    sub = sub[~(sub['lm_dis'] & sub['rep'].isin(['DEG', 'DEG_LM']))].copy()
-
-    key_cols = ['rep', 'lm_dis', 'LINCS_drug_collapse_method', 'IC50_drug_collapse_method', 'ic50_scope']
-    sub = sub.sort_values('datetime').drop_duplicates(subset=key_cols + ['cancer'], keep='last')
-
-    # Dynamic matched-line SD8 drug counts from step7_tcga_ic50_all_models.tsv.
-    sd8_panel_map = {
-        'BRCA': 'BRCA__MCF7__SD8',
-        'LIHC': 'LIHC__HEPG2__SD8',
-        'COAD': 'COAD__HT29__SD8',
-    }
-    matched_sd8_n = {}
-    for c, pid in sd8_panel_map.items():
-        hit = s7_df[(s7_df['panel'] == pid) & (s7_df['config'] == 'DEG') & (s7_df['collapse'] == 'srges')]
-        matched_sd8_n[c] = clean(hit.iloc[0]['n_drugs']) if len(hit) else None
-
-    # Published Chen et al. (2017, Nat. Commun. 8:16022) Fig. 3 matched-line sRGES values.
-    fig3_ref = {'BRCA': 0.33, 'LIHC': 0.58, 'COAD': 0.41}
-    fig3_cells = {}
-    fig4_cells = {}
-    for c in ('BRCA', 'LIHC', 'COAD'):
-        fig3_cells[c] = {
-            'r': fig3_ref[c], 'p': None, 'n': matched_sd8_n[c], 'd3': 0.0,
-            'rid': 'Chen et al. 2017 (Nat. Commun. 8:16022), Fig. 3',
-            'rdate': '2017 (published)',
-            'src_note': f'Published Fig. 3 rho={fig3_ref[c]:.2f}; matched-line SD8 overlap n={matched_sd8_n[c]} from step7_tcga_ic50_all_models.tsv ({sd8_panel_map[c]}).',
-        }
-        r4, n4 = sd5_ref.get(c, (None, matched_sd8_n[c]))
-        d4 = None if r4 is None else round(r4 - fig3_ref[c], 6)
-        fig4_cells[c] = {
-            'r': r4, 'p': None, 'n': n4, 'd3': d4,
-            'rid': 'Chen et al. 2017 (Nat. Commun. 8:16022), Fig. 4 / lincs_cancer_sRGES.csv',
-            'rdate': '2017 (published bundle)',
-            'src_note': 'Loaded from spearman_r_SD5 / n_overlap_BC_SD5 in BinChen2017_chembl_validation_IC50_correlation_runs.tsv (lincs_cancer_sRGES.csv on matched-line SD8 drugs).',
-        }
-
-    rows = [
-        {
-            'label': 'BinChen2017 Fig. 3 (published, matched-line srges)',
-            'rep': 'BinChen2017_published', 'lm_dis': False, 'coll': 'srges',
-            'ic50_coll': 'median', 'ic50_scope': 'matched', 'family': 'REF', 'is_ref': True, 'tag': 'FIG 3 REF',
-            'cells': fig3_cells,
-        },
-        {
-            'label': 'BinChen2017 Fig. 4 (lincs_cancer_sRGES.csv, matched-line drugs)',
-            'rep': 'BinChen2017_published', 'lm_dis': False, 'coll': 'sRGES_published',
-            'ic50_coll': 'median', 'ic50_scope': 'matched', 'family': 'REF', 'is_ref': True, 'tag': 'FIG 4 REF',
-            'cells': fig4_cells,
-        },
-    ]
-
-    for keys, g in sub.groupby(key_cols, sort=True):
-        rep, lm_dis, coll, ic_coll, ic_scope = keys
-        dis_tag = 'LMdis' if lm_dis else 'FullDis'
-        ic_tag = f'IC50:{ic_coll}/{ic_scope}'
-        label = f'{rep} ({dis_tag}) | {coll} [{ic_tag}]'
-        family = _family_of(rep)
-        cells = {}
-        for c in ('BRCA', 'LIHC', 'COAD'):
-            hit = g[g['cancer'] == c]
-            if len(hit):
-                h0 = hit.iloc[0]
-                r_v = clean(h0['spearman_r_f'])
-                p_v = clean(h0['spearman_p_f'])
-                n_v = clean(h0['n_f'])
-                d3 = None if r_v is None else round(r_v - fig3_ref[c], 6)
-                rid = str(h0['cs_run_id'])
-                rdate = _run_date_from_id(rid, str(h0['datetime']))
-                cells[c] = {
-                    'r': r_v, 'p': p_v, 'n': n_v, 'd3': d3,
-                    'rid': rid, 'rdate': rdate,
-                    'edate': str(h0['datetime'])[:10],
-                }
-            else:
-                cells[c] = None
-        rows.append({
-            'label': label, 'rep': rep, 'lm_dis': bool(lm_dis), 'coll': coll,
-            'ic50_coll': ic_coll, 'ic50_scope': ic_scope, 'family': family, 'is_ref': False, 'tag': '',
-            'cells': cells,
-        })
-    return {
-        'panels': [
-            {'id': 'BRCA', 'label': 'BRCA / MCF7'},
-            {'id': 'LIHC', 'label': 'LIHC / HEPG2'},
-            {'id': 'COAD', 'label': 'COAD / HT29'},
-        ],
-        'rows': rows,
-    }
-
-
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -826,7 +675,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #tooltip { position: fixed; pointer-events: none; display: none; background: rgba(20, 34, 56, 0.97); color: #fff; padding: 9px 12px; border-radius: 6px; font-size: 11.5px; line-height: 1.5; z-index: 99; box-shadow: 0 4px 18px rgba(0,0,0,0.28); max-width: 460px; }
   .subhdr { font-size: 10px; font-weight: 500; color: var(--muted); display: block; }
   .legend-bar { font-size: 11.5px; color: var(--muted); padding: 4px 20px 8px; }
-  .legacy-banner { background: #fffbeb; color: #92400e; border: 1px solid #f59e0b; border-left: 4px solid #d97706; border-radius: 6px; padding: 8px 12px; margin-top: 4px; font-size: 12px; line-height: 1.45; }
 </style>
 </head>
 <body>
@@ -842,7 +690,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <button class="tab" data-tab="s3_pau">Step 3: Early-Recall pAUROC</button>
   <button class="tab" data-tab="s3_pos_sh" id="tab-pos-sh">Step 3: Positive Drugs — Shared</button>
   <button class="tab" data-tab="s3_pos_fu" id="tab-pos-fu">Step 3: Positive Drugs — Full</button>
-  <button class="tab" data-tab="grid">Exploratory Grid Search (Legacy)</button>
 </div>
 
 <div class="controls" id="controls"></div>
@@ -872,11 +719,6 @@ const state = {
   t3_lmdis: false,
   t3_pin_ref: true,
   t3_fam: 'ALL',       // ALL, MITHrIL, DEG, BASELINE
-  g_lmdis: 'ALL',      // ALL, TRUE, FALSE
-  g_iccoll: 'ALL',     // ALL, median, best
-  g_icscope: 'ALL',    // ALL, matched, all_lines
-  g_fam: 'ALL',
-  g_pin_ref: true,
   s3_univ: 'shared',   // shared, full
   s3_fam: 'ALL',       // ALL, MITHrIL, DEG, BASELINE
   s3_pin_base: false,
@@ -1106,31 +948,6 @@ function renderControls() {
     } else {
       lb.textContent = 'Formulation B: drug active class = IC50 <= cutoff (10 µM or panel median), ranked by −CS. Baselines rank solely by LINCS instance count (n_instances).';
     }
-  } else if (state.tab === 'grid') {
-    html += `<div class="ctrl-group">
-      <button class="btn ${state.g_lmdis==='ALL'?'active':''}" onclick="state.g_lmdis='ALL';render()">All Dis</button>
-      <button class="btn ${state.g_lmdis==='TRUE'?'active':''}" onclick="state.g_lmdis='TRUE';render()">LM disease (*_LM)</button>
-      <button class="btn ${state.g_lmdis==='FALSE'?'active':''}" onclick="state.g_lmdis='FALSE';render()">Full disease</button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <button class="btn ${state.g_iccoll==='ALL'?'active':''}" onclick="state.g_iccoll='ALL';render()">IC50: All</button>
-      <button class="btn ${state.g_iccoll==='median'?'active':''}" onclick="state.g_iccoll='median';render()">IC50: median</button>
-      <button class="btn ${state.g_iccoll==='best'?'active':''}" onclick="state.g_iccoll='best';render()">IC50: best (min)</button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <button class="btn ${state.g_icscope==='ALL'?'active':''}" onclick="state.g_icscope='ALL';render()">Lines: All</button>
-      <button class="btn ${state.g_icscope==='matched'?'active':''}" onclick="state.g_icscope='matched';render()">Matched line</button>
-      <button class="btn ${state.g_icscope==='all_lines'?'active':''}" onclick="state.g_icscope='all_lines';render()">All SD8 lines</button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <button class="btn ${state.g_fam==='ALL'?'active':''}" onclick="state.g_fam='ALL';render()">All</button>
-      <button class="btn ${state.g_fam==='MITHrIL'?'active':''}" onclick="state.g_fam='MITHrIL';render()">MITHrIL</button>
-      <button class="btn ${state.g_fam==='DEG'?'active':''}" onclick="state.g_fam='DEG';render()">DEG</button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <label><input type="checkbox" ${state.g_pin_ref?'checked':''} onchange="state.g_pin_ref=this.checked;render()"> Pin Fig. 3/4 refs</label>
-    </div>`;
-    lb.innerHTML = '<div class="legacy-banner"><strong>Exploratory Grid Search (legacy rank convention; superseded by Step 7)</strong> &mdash; These May/Nov 2026 grid-search runs pre-date the current 1-based rank convention and are retained for exploratory comparison only; use the <em>Step 7</em> and <em>TCGA IC50 ROC/AUC</em> tabs for current results.</div>';
   } else {
     const mSh = DATA.step3_meta.shared;
     const mFu = DATA.step3_meta.full;
@@ -1542,74 +1359,10 @@ function renderStep3Pos(univ) {
   document.getElementById('table-wrap').innerHTML = html;
 }
 
-function renderGrid() {
-  const { panels, rows } = DATA.grid;
-  const q = state.search.trim().toLowerCase();
-  let filtered = rows.filter(r => {
-    if (r.is_ref) return true;
-    if (state.g_lmdis === 'TRUE' && !r.lm_dis) return false;
-    if (state.g_lmdis === 'FALSE' && r.lm_dis) return false;
-    if (state.g_iccoll !== 'ALL' && r.ic50_coll !== state.g_iccoll) return false;
-    if (state.g_icscope !== 'ALL' && r.ic50_scope !== state.g_icscope) return false;
-    if (state.g_fam !== 'ALL' && r.family !== state.g_fam) return false;
-    if (q && !r.label.toLowerCase().includes(q)) return false;
-    return true;
-  });
-
-  const refRows = state.g_pin_ref ? filtered.filter(r => r.is_ref) : [];
-  let bodyRows = state.g_pin_ref ? filtered.filter(r => !r.is_ref) : filtered.slice();
-
-  const activeSort = state.sortCol || 'LIHC';
-  const activeDir = state.sortCol ? state.sortDir : 'desc';
-  if (activeSort === '__label') {
-    bodyRows.sort((a, b) => activeDir === 'asc' ? a.label.localeCompare(b.label) : b.label.localeCompare(a.label));
-  } else {
-    bodyRows.sort((a, b) => {
-      const av = a.cells[activeSort] ? a.cells[activeSort].r : null;
-      const bv = b.cells[activeSort] ? b.cells[activeSort].r : null;
-      return cmpVals(av, bv, activeDir);
-    });
-  }
-  const allRows = [...refRows, ...bodyRows];
-
-  let html = `<table><thead><tr>`;
-  html += `<th class="${activeSort==='__label'?'sorted':''}" onclick="setSort('__label','asc')">Grid Configuration (${allRows.length})${activeSort==='__label'?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
-  for (const p of panels) {
-    const isS = activeSort === p.id;
-    const parts = p.label.split(' / ');
-    html += `<th class="${isS?'sorted':''}" onclick="setSort('${escJsAttr(p.id)}','desc')">${escHtml(parts[0])}<span class="subhdr">${escHtml(parts[1]||'')}</span>${isS?`<span class="arrow">${activeDir==='desc'?'▼':'▲'}</span>`:''}</th>`;
-  }
-  html += `</tr></thead><tbody>`;
-
-  for (const r of allRows) {
-    const badge = r.tag ? `<span class="badge badge-ref">${escHtml(r.tag)}</span>` : famBadgeHtml(r.family);
-    const extra = r.is_ref ? '' : `Disease signature: ${r.lm_dis ? 'Landmark-only (*_LM)' : 'Full genome'}; IC50 collapse: ${r.ic50_coll}; IC50 cell lines: ${r.ic50_scope}. Legacy rank convention (superseded by Step 7).`;
-    const mtipIdx = regTip(modelTip(r.label, r.rep, r.coll.replace('_lineDrugs',''), extra));
-    html += `<tr class="${r.is_ref?'ref-row':''}"><td onmouseenter="showTipIdx(event, ${mtipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(r.label)}${badge}</td>`;
-    for (const p of panels) {
-      const cell = r.cells[p.id];
-      if (!cell || cell.r === null) {
-        html += `<td class="cell-na">—</td>`;
-        continue;
-      }
-      const st = colorScale(cell.r, -0.5, 0.7, RDBU_R);
-      const dLine = !r.is_ref && cell.d3 != null ? `<br>&Delta;&rho; vs Bin Chen Fig. 3: <b>${cell.d3>=0?'+':''}${cell.d3.toFixed(3)}</b>` : '';
-      const dateLine = cell.rdate ? `<br><b>Run date:</b> ${escHtml(cell.rdate)}${cell.edate ? ' (eval ' + escHtml(cell.edate) + ')' : ''}` : '';
-      const srcLine = cell.src_note ? `<br><b>Source:</b> ${escHtml(cell.src_note)}` : '';
-      const tipIdx = regTip(`<b>${escHtml(r.label)}</b><br>${escHtml(p.label)}<br><b>Spearman &rho;:</b> ${cell.r.toFixed(3)} (p = ${fmtP(cell.p)})<br><b>Number of drugs:</b> n = ${cell.n}${dLine}${dateLine}<br><b>Run ID:</b> ${escHtml(cell.rid)}${srcLine}`);
-      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event, ${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${cell.r.toFixed(2)}${sigStars(cell.p)}</td>`;
-    }
-    html += `</tr>`;
-  }
-  html += `</tbody></table>`;
-  document.getElementById('table-wrap').innerHTML = html;
-}
-
 function renderTable() {
   _tips = [];
   if (state.tab === 's7') renderStep7();
   else if (state.tab === 't3_auc') renderTask3Auc();
-  else if (state.tab === 'grid') renderGrid();
   else if (state.tab === 's3_au') renderStep3Summary('au');
   else if (state.tab === 's3_pau') renderStep3Summary('pau');
   else if (state.tab === 's3_pos_sh') renderStep3Pos('shared');
@@ -1644,7 +1397,6 @@ def main():
     payload = {
         'step7': build_step7_data(s7_df, badges),
         'task3_auc': build_task3_auc_data(badges),
-        'grid': build_grid_search_data(s7_df),
         'step3_summary': step3_summary,
         'step3_meta': step3_meta,
         'step3_pos': build_step3_drug_percentiles(),
@@ -1672,12 +1424,7 @@ def main():
         n_s7_checked += 1
     assert sign_diffs == 0, f'{sign_diffs} sign diffs vs delta_r_vs_binchen'
 
-    # Self-check 2 (M2a): zero landmark-disease DEG / DEG_LM rows in Grid Search.
-    bad_grid = [r['label'] for r in payload['grid']['rows']
-                if r['lm_dis'] and r['rep'] in ('DEG', 'DEG_LM')]
-    assert not bad_grid, f'landmark-disease DEG/DEG_LM rows leaked into Grid Search: {bad_grid}'
-
-    # Self-check 3 (m2): Step 3 TOP AU badge dynamically matches max per_disease AUROC per universe.
+    # Self-check 2 (m2): Step 3 TOP AU badge dynamically matches max per_disease AUROC per universe.
     for u in ('shared', 'full'):
         top_v = step3_meta[u]['top_au_variant']
         tagged_top = [r['variant'] for r in payload['step3_summary'][u] if r['tag'] == 'STEP3 TOP AU']
@@ -1710,7 +1457,6 @@ def main():
     print(f"  Step 3 unified variants: shared={step3_meta['shared']['n_variants']} ({step3_meta['shared']['n_models']} models + {step3_meta['shared']['n_baselines']} baselines, top_au={step3_meta['shared']['top_au_variant']}), "
           f"full={step3_meta['full']['n_variants']} ({step3_meta['full']['n_models']} models + {step3_meta['full']['n_baselines']} baselines, top_au={step3_meta['full']['top_au_variant']})")
     print(f"  Step 3 pos drugs: shared={len(payload['step3_pos']['shared']['drugs'])}, full={len(payload['step3_pos']['full']['drugs'])}")
-    print(f"  Exploratory Grid Search rows: {len(payload['grid']['rows'])} (0 LMdis DEG/DEG_LM)")
 
 
 if __name__ == '__main__':
