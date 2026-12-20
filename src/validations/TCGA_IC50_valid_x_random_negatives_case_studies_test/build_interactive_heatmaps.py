@@ -675,6 +675,24 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #tooltip { position: fixed; pointer-events: none; display: none; background: rgba(20, 34, 56, 0.97); color: #fff; padding: 9px 12px; border-radius: 6px; font-size: 11.5px; line-height: 1.5; z-index: 99; box-shadow: 0 4px 18px rgba(0,0,0,0.28); max-width: 460px; }
   .subhdr { font-size: 10px; font-weight: 500; color: var(--muted); display: block; }
   .legend-bar { font-size: 11.5px; color: var(--muted); padding: 4px 20px 8px; }
+  .filter-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 10px; padding: 8px 20px 6px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  .fpanel { background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; }
+  .fpanel-hdr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .fpanel-title { font-size: 11.5px; font-weight: 700; color: var(--text); letter-spacing: 0.01em; }
+  .fpanel-title .fcount { color: var(--accent); font-weight: 700; }
+  .fpanel-presets { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+  .pbtn { padding: 2px 7px; border: 1px solid var(--border); background: #f8fafc; border-radius: 4px; cursor: pointer; font-size: 10.5px; color: var(--muted); font-weight: 600; }
+  .pbtn:hover { background: #eef3fb; color: var(--accent); border-color: var(--accent); }
+  .fpanel-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .fpill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 999px; background: #f8fafc; color: #64748b; cursor: pointer; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: none; transition: background 0.1s, border-color 0.1s, color 0.1s; }
+  .fpill:hover { border-color: var(--accent); color: var(--text); }
+  .fpill .pcnt { font-family: system-ui, sans-serif; font-size: 10px; opacity: 0.85; }
+  .fpill.on { background: #e8f0fe; border-color: #1f4e9c; color: #142238; font-weight: 600; }
+  .fpill.on.fam-MITHrIL { background: #ede9fe; border-color: #6d28d9; color: #4c1d95; }
+  .fpill.on.fam-DEG { background: #e2e8f0; border-color: #475569; color: #0f172a; }
+  .fpill.on.fam-REF { background: #fde2e1; border-color: #b03a2e; color: #7f1d1d; }
+  .fpill.on.fam-BASELINE { background: #ffedd5; border-color: #c2410c; color: #7c2d12; }
+  .fpanel-note { font-size: 10px; color: #94a3b8; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -693,6 +711,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </div>
 
 <div class="controls" id="controls"></div>
+<div class="filter-panels" id="filter-panels"></div>
 <div class="legend-bar" id="legend-bar"></div>
 <div class="wrap" id="table-wrap"></div>
 <div id="tooltip"></div>
@@ -710,18 +729,19 @@ const state = {
   tab: 's7',
   search: '',
   s7_mode: 'r',        // 'r' or 'd'
-  s7_core: false,
   s7_lmdis: false,
   s7_pin_ref: true,
-  s7_fam: 'ALL',       // ALL, MITHrIL, DEG
   t3_mode: 'b10',      // 'b10', 'bmed', 'db10', 'a'
-  t3_core: false,
   t3_lmdis: false,
   t3_pin_ref: true,
-  t3_fam: 'ALL',       // ALL, MITHrIL, DEG, BASELINE
   s3_univ: 'shared',   // shared, full
-  s3_fam: 'ALL',       // ALL, MITHrIL, DEG, BASELINE
   s3_pin_base: false,
+  // Per-tab-group multi-select filters: null = all selected; Set<string> = explicit subset.
+  filters: {
+    s7: { reps: null, colls: null },
+    t3: { reps: null, colls: null },
+    s3: { reps: null, colls: null },
+  },
   sortCol: null,
   sortDir: 'desc',
 };
@@ -828,6 +848,7 @@ function escJsAttr(s) {
 }
 
 let _tips = [];
+let _pillTips = [];
 function regTip(html) {
   const idx = _tips.length;
   _tips.push(html);
@@ -835,6 +856,14 @@ function regTip(html) {
 }
 function showTipIdx(e, idx) {
   showTip(e, _tips[idx] || '');
+}
+function regPillTip(html) {
+  const idx = _pillTips.length;
+  _pillTips.push(html);
+  return idx;
+}
+function showPillTipIdx(e, idx) {
+  showTip(e, _pillTips[idx] || '');
 }
 
 function modelTip(label, rep, coll, extra) {
@@ -888,6 +917,189 @@ function famBadgeHtml(fam) {
   return '<span class="badge badge-mith">MITHrIL</span>';
 }
 
+function tabGroup(tab) {
+  if (tab === 's7') return 's7';
+  if (tab === 't3_auc') return 't3';
+  return 's3';
+}
+
+function getTabRowsForFacets() {
+  if (state.tab === 's7') {
+    return DATA.step7.rows.filter(r => !r.is_lmdis || state.s7_lmdis);
+  }
+  if (state.tab === 't3_auc') {
+    return DATA.task3_auc.rows.filter(r => !r.is_lmdis || state.t3_lmdis);
+  }
+  if (state.tab === 's3_pos_sh') return DATA.step3_pos.shared.rows;
+  if (state.tab === 's3_pos_fu') return DATA.step3_pos.full.rows;
+  return DATA.step3_summary[state.s3_univ];
+}
+
+function rowRep(r) { return r.config !== undefined ? r.config : r.rep; }
+function rowColl(r) { return r.collapse !== undefined ? r.collapse : r.summ; }
+
+function computeFacets(rows) {
+  const repOrder = [], repCounts = {}, repFam = {};
+  const collOrder = [], collCounts = {}, collCore = {};
+  for (const r of rows) {
+    const rep = rowRep(r);
+    const coll = rowColl(r);
+    if (!(rep in repCounts)) {
+      repOrder.push(rep);
+      repCounts[rep] = 0;
+      repFam[rep] = r.family || 'MITHrIL';
+    }
+    repCounts[rep] += 1;
+    if (!(coll in collCounts)) {
+      collOrder.push(coll);
+      collCounts[coll] = 0;
+      collCore[coll] = !!r.is_core;
+    }
+    collCounts[coll] += 1;
+    if (r.is_core) collCore[coll] = true;
+  }
+  return { repOrder, repCounts, repFam, collOrder, collCounts, collCore };
+}
+
+function activeSet(grp, kind, allItems) {
+  const cur = state.filters[grp][kind];
+  if (cur === null) return new Set(allItems);
+  const out = new Set();
+  for (const x of allItems) {
+    if (cur.has(x)) out.add(x);
+  }
+  return out;
+}
+
+function toggleFacet(kind, val) {
+  const grp = tabGroup(state.tab);
+  const rows = getTabRowsForFacets();
+  const f = computeFacets(rows);
+  const allItems = kind === 'reps' ? f.repOrder : f.collOrder;
+  const sel = activeSet(grp, kind, allItems);
+  if (sel.has(val)) sel.delete(val);
+  else sel.add(val);
+  state.filters[grp][kind] = (sel.size === allItems.length) ? null : sel;
+  render();
+}
+
+function isolateFacet(kind, val) {
+  const grp = tabGroup(state.tab);
+  state.filters[grp][kind] = new Set([val]);
+  render();
+}
+
+function setRepPreset(mode) {
+  const grp = tabGroup(state.tab);
+  const rows = getTabRowsForFacets();
+  const f = computeFacets(rows);
+  if (mode === 'ALL') {
+    state.filters[grp].reps = null;
+  } else if (mode === 'NONE') {
+    state.filters[grp].reps = new Set();
+  } else {
+    const sel = new Set();
+    for (const rep of f.repOrder) {
+      if (f.repFam[rep] === mode) sel.add(rep);
+    }
+    state.filters[grp].reps = sel;
+  }
+  render();
+}
+
+function setCollPreset(mode) {
+  const grp = tabGroup(state.tab);
+  const rows = getTabRowsForFacets();
+  const f = computeFacets(rows);
+  if (mode === 'ALL') {
+    state.filters[grp].colls = null;
+  } else if (mode === 'NONE') {
+    state.filters[grp].colls = new Set();
+  } else if (mode === 'CORE') {
+    const sel = new Set();
+    for (const coll of f.collOrder) {
+      if (f.collCore[coll]) sel.add(coll);
+    }
+    state.filters[grp].colls = sel;
+  }
+  render();
+}
+
+function resetCurrentTab() {
+  const grp = tabGroup(state.tab);
+  state.filters[grp].reps = null;
+  state.filters[grp].colls = null;
+  state.sortCol = null;
+  state.search = '';
+  render();
+}
+
+function passesFacets(r, grp) {
+  const fObj = state.filters[grp];
+  if (fObj.reps !== null && !fObj.reps.has(rowRep(r))) return false;
+  if (fObj.colls !== null && !fObj.colls.has(rowColl(r))) return false;
+  return true;
+}
+
+function renderFilterPanels() {
+  _pillTips = [];
+  const fp = document.getElementById('filter-panels');
+  const grp = tabGroup(state.tab);
+  const rows = getTabRowsForFacets();
+  const f = computeFacets(rows);
+  const selReps = activeSet(grp, 'reps', f.repOrder);
+  const selColls = activeSet(grp, 'colls', f.collOrder);
+
+  const hasBase = f.repOrder.some(rep => f.repFam[rep] === 'BASELINE');
+  const hasRef = f.repOrder.some(rep => f.repFam[rep] === 'REF');
+  const hasCore = (grp === 's7' || grp === 't3') && f.collOrder.some(c => f.collCore[c]);
+
+  let repPresets = `<button class="pbtn" onclick="setRepPreset('ALL')">All</button>`
+    + `<button class="pbtn" onclick="setRepPreset('MITHrIL')">MITHrIL</button>`
+    + `<button class="pbtn" onclick="setRepPreset('DEG')">DEG</button>`;
+  if (hasRef) repPresets += `<button class="pbtn" onclick="setRepPreset('REF')">Ref</button>`;
+  if (hasBase) repPresets += `<button class="pbtn" onclick="setRepPreset('BASELINE')">Baselines</button>`;
+  repPresets += `<button class="pbtn" onclick="setRepPreset('NONE')">None</button>`;
+
+  let repPills = '';
+  for (const rep of f.repOrder) {
+    const on = selReps.has(rep);
+    const fam = f.repFam[rep] || 'MITHrIL';
+    const desc = REP_DESC[rep] || rep;
+    const tipIdx = regPillTip(`<b>${escHtml(rep)}</b> (${f.repCounts[rep]} rows)<br>${escHtml(desc)}<br><i>Click to toggle &bull; Double-click to isolate</i>`);
+    repPills += `<button type="button" class="fpill ${on ? 'on fam-' + escAttr(fam) : ''}" onclick="toggleFacet('reps','${escJsAttr(rep)}')" ondblclick="isolateFacet('reps','${escJsAttr(rep)}')" onmouseenter="showPillTipIdx(event,${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(rep)} <span class="pcnt">(${f.repCounts[rep]})</span></button>`;
+  }
+
+  let collPresets = `<button class="pbtn" onclick="setCollPreset('ALL')">All</button>`;
+  if (hasCore) collPresets += `<button class="pbtn" onclick="setCollPreset('CORE')">Core</button>`;
+  collPresets += `<button class="pbtn" onclick="setCollPreset('NONE')">None</button>`;
+
+  let collPills = '';
+  for (const coll of f.collOrder) {
+    const on = selColls.has(coll);
+    const desc = COLL_DESC[coll] || coll;
+    const tipIdx = regPillTip(`<b>${escHtml(coll)}</b> (${f.collCounts[coll]} rows)<br>${escHtml(desc)}<br><i>Click to toggle &bull; Double-click to isolate</i>`);
+    collPills += `<button type="button" class="fpill ${on ? 'on' : ''}" onclick="toggleFacet('colls','${escJsAttr(coll)}')" ondblclick="isolateFacet('colls','${escJsAttr(coll)}')" onmouseenter="showPillTipIdx(event,${tipIdx})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${escHtml(coll)} <span class="pcnt">(${f.collCounts[coll]})</span></button>`;
+  }
+
+  fp.innerHTML = `<div class="fpanel">
+      <div class="fpanel-hdr">
+        <span class="fpanel-title">Representations <span class="fcount">(${selReps.size}/${f.repOrder.length})</span></span>
+        <div class="fpanel-presets">${repPresets}</div>
+      </div>
+      <div class="fpanel-pills">${repPills}</div>
+      <div class="fpanel-note">Click to toggle &bull; Double-click a pill to isolate &bull; Hover for definition</div>
+    </div>
+    <div class="fpanel">
+      <div class="fpanel-hdr">
+        <span class="fpanel-title">Summarizations <span class="fcount">(${selColls.size}/${f.collOrder.length})</span></span>
+        <div class="fpanel-presets">${collPresets}</div>
+      </div>
+      <div class="fpanel-pills">${collPills}</div>
+      <div class="fpanel-note">Click to toggle &bull; Double-click a pill to isolate &bull; Hover for definition</div>
+    </div>`;
+}
+
 function renderControls() {
   const c = document.getElementById('controls');
   const lb = document.getElementById('legend-bar');
@@ -898,14 +1110,6 @@ function renderControls() {
     html += `<div class="ctrl-group">
       <button class="btn ${state.s7_mode==='r'?'active':''}" onclick="state.s7_mode='r';render()">Absolute &rho;</button>
       <button class="btn ${state.s7_mode==='d'?'active':''}" onclick="state.s7_mode='d';render()">&Delta;&rho; vs Bin Chen (paired)</button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <button class="btn ${state.s7_fam==='ALL'?'active':''}" onclick="state.s7_fam='ALL';render()">All</button>
-      <button class="btn ${state.s7_fam==='MITHrIL'?'active':''}" onclick="state.s7_fam='MITHrIL';render()">MITHrIL</button>
-      <button class="btn ${state.s7_fam==='DEG'?'active':''}" onclick="state.s7_fam='DEG';render()">DEG</button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <label><input type="checkbox" ${state.s7_core?'checked':''} onchange="state.s7_core=this.checked;render()"> Core summaries only</label>
     </div>`;
     html += `<div class="ctrl-group">
       <label><input type="checkbox" ${state.s7_lmdis?'checked':''} onchange="state.s7_lmdis=this.checked;render()"> Include LMdisease</label>
@@ -924,15 +1128,6 @@ function renderControls() {
       <button class="btn ${state.t3_mode==='bmed'?'active':''}" onclick="state.t3_mode='bmed';render()">B2: ROC AUC (median)</button>
       <button class="btn ${state.t3_mode==='db10'?'active':''}" onclick="state.t3_mode='db10';render()">&Delta;AUC vs baseline (10 &mu;M)</button>
       <button class="btn ${state.t3_mode==='a'?'active':''}" onclick="state.t3_mode='a';render()">Formulation A: AUC<sub>A</sub></button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <button class="btn ${state.t3_fam==='ALL'?'active':''}" onclick="state.t3_fam='ALL';render()">All</button>
-      <button class="btn ${state.t3_fam==='MITHrIL'?'active':''}" onclick="state.t3_fam='MITHrIL';render()">MITHrIL</button>
-      <button class="btn ${state.t3_fam==='DEG'?'active':''}" onclick="state.t3_fam='DEG';render()">DEG</button>
-      <button class="btn ${state.t3_fam==='BASELINE'?'active':''}" onclick="state.t3_fam='BASELINE';render()">Baselines</button>
-    </div>`;
-    html += `<div class="ctrl-group">
-      <label><input type="checkbox" ${state.t3_core?'checked':''} onchange="state.t3_core=this.checked;render()"> Core summaries only</label>
     </div>`;
     html += `<div class="ctrl-group">
       <label><input type="checkbox" ${state.t3_lmdis?'checked':''} onchange="state.t3_lmdis=this.checked;render()"> Include LMdisease</label>
@@ -958,12 +1153,6 @@ function renderControls() {
       </div>`;
     }
     html += `<div class="ctrl-group">
-      <button class="btn ${state.s3_fam==='ALL'?'active':''}" onclick="state.s3_fam='ALL';render()">All</button>
-      <button class="btn ${state.s3_fam==='MITHrIL'?'active':''}" onclick="state.s3_fam='MITHrIL';render()">MITHrIL</button>
-      <button class="btn ${state.s3_fam==='DEG'?'active':''}" onclick="state.s3_fam='DEG';render()">DEG</button>
-      <button class="btn ${state.s3_fam==='BASELINE'?'active':''}" onclick="state.s3_fam='BASELINE';render()">Baselines</button>
-    </div>`;
-    html += `<div class="ctrl-group">
       <label><input type="checkbox" ${state.s3_pin_base?'checked':''} onchange="state.s3_pin_base=this.checked;render()"> Pin depth baselines at top</label>
     </div>`;
     if (state.tab === 's3_au') {
@@ -971,9 +1160,10 @@ function renderControls() {
     }
   }
   html += `<input type="text" id="searchBox" placeholder="Filter models (e.g. DEG_sig, mith_sig, TSR, baseline)..." value="${escAttr(state.search)}" oninput="state.search=this.value;renderTable()" />`;
-  html += `<button class="btn" onclick="state.sortCol=null;state.search='';render()">Reset</button>`;
+  html += `<button class="btn" onclick="resetCurrentTab()">Reset</button>`;
   html += `<span class="hint">Click any column header to sort</span>`;
   c.innerHTML = html;
+  renderFilterPanels();
 }
 
 function renderStep7() {
@@ -981,10 +1171,8 @@ function renderStep7() {
   const q = state.search.trim().toLowerCase();
   let filtered = rows.filter(r => {
     if (r.is_lmdis && !state.s7_lmdis) return false;
-    if (r.is_ref) return true;
-    if (state.s7_core && !r.is_core) return false;
-    if (state.s7_fam !== 'ALL' && r.family !== state.s7_fam) return false;
-    if (q && !r.label.toLowerCase().includes(q)) return false;
+    if (!passesFacets(r, 's7')) return false;
+    if (q && !r.label.toLowerCase().includes(q) && !(r.is_ref && state.s7_pin_ref)) return false;
     return true;
   });
 
@@ -1060,14 +1248,8 @@ function renderTask3Auc() {
   const q = state.search.trim().toLowerCase();
   let filtered = rows.filter(r => {
     if (r.is_lmdis && !state.t3_lmdis) return false;
-    if (r.is_ref || r.is_baseline) {
-      if (state.t3_fam === 'BASELINE') return r.is_baseline && (!q || r.label.toLowerCase().includes(q));
-      if (q && !r.label.toLowerCase().includes(q) && !state.t3_pin_ref) return false;
-      return true;
-    }
-    if (state.t3_core && !r.is_core) return false;
-    if (state.t3_fam !== 'ALL' && r.family !== state.t3_fam) return false;
-    if (q && !r.label.toLowerCase().includes(q)) return false;
+    if (!passesFacets(r, 't3')) return false;
+    if (q && !r.label.toLowerCase().includes(q) && !((r.is_ref || r.is_baseline) && state.t3_pin_ref)) return false;
     return true;
   });
 
@@ -1181,7 +1363,7 @@ function renderStep3Summary(mode) {
   const rows0 = DATA.step3_summary[state.s3_univ];
   const q = state.search.trim().toLowerCase();
   let filtered = rows0.filter(r => {
-    if (state.s3_fam !== 'ALL' && r.family !== state.s3_fam) return false;
+    if (!passesFacets(r, 's3')) return false;
     if (q && !r.label.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -1290,7 +1472,7 @@ function renderStep3Pos(univ) {
   const { drugs, rows: rows0 } = DATA.step3_pos[univ];
   const q = state.search.trim().toLowerCase();
   let filtered = rows0.filter(r => {
-    if (state.s3_fam !== 'ALL' && r.family !== state.s3_fam) return false;
+    if (!passesFacets(r, 's3')) return false;
     if (q && !r.label.toLowerCase().includes(q)) return false;
     return true;
   });
