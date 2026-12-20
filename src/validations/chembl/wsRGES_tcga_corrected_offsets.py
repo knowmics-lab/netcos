@@ -17,8 +17,8 @@ Design
   loader.cor_weights_for_disease (Chen 2017 correlation).
 - Collapses of wsRGES_IC50_correlations.collapse (drug = pert_iname):
   'wsRGES', 'wsRGES_chen2017w', 'sRGES_all', 'best_all' over all lines, and
-  'best' / 'srges' over the validation line of the cancer (MCF7, HEPG2, HT29).
-  'best' and 'best_all' use no offsets: identical in every assignment.
+  'best_MBL' / 'sRGES_MBL' over the matched validation line of the cancer (MCF7, HEPG2, HT29).
+  'best_MBL' and 'best_all' use no offsets: identical in every assignment.
   Only the dose/time offset assignment (sRGES.compute_sRGES, argument
   srges_diff_mode) differs from that function: here a parameter.
 - Unfiltered: assignment 'corrected' (each instance receives the offset of its
@@ -100,11 +100,12 @@ def collapse(inst, md, line, w_tcga, w_chen, mode, frozen_all=None, frozen_line=
                              'score': g['connectivity_score'].min().values, 'n_instances': g.size().values,
                              'n_cell_lines': g['cell_id'].nunique().values}))
     xl = x[x['cell_id'] == line][['LINCS_id', DRUG, 'connectivity_score']]
+    line_label = {'best': 'best_MBL', 'srges': 'sRGES_MBL'}
     for how in LINE_COLLAPSES:
         kw = {'srges_kwargs': {'srges_diff_mode': mode}} if how == 'srges' else {}
         s = run(lambda: collapse_profiles_to_drug(xl, score_col='connectivity_score', drug_col=DRUG, how=how, **kw),
                 frozen_line if how == 'srges' else None)
-        out.append(pd.DataFrame({'collapse': how, DRUG: s[DRUG], 'score': s['connectivity_score'],
+        out.append(pd.DataFrame({'collapse': line_label.get(how, how), DRUG: s[DRUG], 'score': s['connectivity_score'],
                                  'n_instances': s[DRUG].map(xl.groupby(DRUG).size()), 'n_cell_lines': 1}))
     return pd.concat(out, ignore_index=True)
 

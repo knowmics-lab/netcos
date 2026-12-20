@@ -82,7 +82,7 @@ MIN_N = 3
 FIG_MIN_N = 10
 
 REPS_ORDER = ['DEG', 'DEG_LM', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig']
-ALL_COLLAPSES = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'srges_71off', 'best', 'best_all',
+ALL_COLLAPSES = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL', 'best_all',
                  'wsRGES_chen2017w', 'TSR']
 PICK_SHARED = ('mith_LM', 'sRGES_all')
 PICK_FULL = ('mith', 'TSR')
@@ -222,7 +222,7 @@ def eval_panel(panel, ic50, scores_df, bc, bcr_df):
     bcr_colls = (
         ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
         if line == 'HUH7'
-        else ('wsRGES', 'srges', 'srges_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+        else ('wsRGES', 'sRGES_MBL', 'sRGES_MBL_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
     )
     for coll in bcr_colls:
         s = series(bcr_df, 'DEG', coll) if 'config' in bcr_df else None
@@ -231,7 +231,7 @@ def eval_panel(panel, ic50, scores_df, bc, bcr_df):
         rows.append(eval_row({**meta, 'config': 'DEG__binchen_r', 'collapse': coll, 'model': f'DEG__binchen_r | {coll}',
                               **flags(None, None)}, s, ic50, bc, deg))
 
-    colls = [c for c in ALL_COLLAPSES if not (line == 'HUH7' and c in ('srges', 'srges_71off', 'best'))]
+    colls = [c for c in ALL_COLLAPSES if not (line == 'HUH7' and c in ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'))]
     for cfg in REPS_ORDER:
         for coll in colls:
             s = series(scores_df, cfg, coll)
@@ -258,7 +258,7 @@ def tag(r):
 
 
 def plot_fig1_leaderboard(res):
-    keep = {'wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'srges_71off', 'TSR', 'sRGES_published'}
+    keep = {'wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'sRGES_MBL', 'sRGES_MBL_71off', 'TSR', 'sRGES_published'}
     fig, axes = plt.subplots(2, 4, figsize=(27.0, 18.5))
     axes = axes.ravel()
     for ax, (pid, *_rest) in zip(axes, PANELS):
@@ -304,7 +304,7 @@ def plot_fig1_leaderboard(res):
 
 
 def plot_fig2_matrix(res):
-    fig2_colls = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'srges', 'srges_71off', 'TSR']
+    fig2_colls = ['wsRGES', 'sRGES_all', 'topline_wsRGES', 'topline_sRGES', 'sRGES_MBL', 'sRGES_MBL_71off', 'TSR']
     row_specs = [('BinChen2017_published', 'sRGES_published')] + [
         (cfg, coll) for cfg in REPS_ORDER for coll in fig2_colls]
     rows = [rc for rc in row_specs if len(res[(res['config'] == rc[0]) & (res['collapse'] == rc[1]) & (res['n_drugs'] >= FIG_MIN_N)])]

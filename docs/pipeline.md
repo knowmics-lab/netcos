@@ -68,6 +68,23 @@ Additional representations build on the five base switches via pre-CS signature/
 | `DEG__binchen_r` | Uses `DEG` CS runs | Reference baseline scoring full disease DEGs with the dose/time offset indexing of the published Chen et al. 2017 R implementation (`srges_diff_mode="binchen_r"`). |
 | `BinChen2017_published` | `lincs_cancer_sRGES.csv` | Reference baseline loading published Chen et al. 2017 per-drug sRGES scores verbatim (`wsRGES_chen2017w` summarization on TCGA cancer panels). |
 
+### Drug summarization methods
+
+Each representation is collapsed to one score per drug using one of the following summarization methods:
+
+| Summarization | Scope | Definition |
+|---|---|---|
+| `wsRGES` | All weighted LINCS lines (64/71) | Disease-similarity-weighted sRGES across all weighted LINCS cell lines, with corrected per-bin dose/time offsets (`srges_diff_mode="corrected"`). |
+| `sRGES` / `sRGES_all` | All 71 LINCS lines | Unweighted sRGES across all LINCS cell lines (equal weight = 1), with corrected dose/time offsets. |
+| `topline_wsRGES` | Top-correlated lines (> median) | Weighted sRGES restricted to LINCS cell lines whose disease similarity exceeds the median of random CCLE line-pair correlations. |
+| `topline_sRGES` | Top-correlated lines (> median) | Unweighted sRGES restricted to the same top-correlated cell lines. |
+| `TSR` | Consensus drug profiles (`all`) | Transcriptome Signature Reversion: drug signatures are collapsed before CS (`drug_collapsed_before_cs=1`, LMM + meta-analysis; no dose/time offsets). |
+| `sRGES_MBL` | Single Matched Best Line | sRGES computed on the single matched cell line (`MCF7` for `BRCA`/`BRCA_LumA`, `HEPG2` for `LIHC`, `HT29` for `COAD`, `NEU` for `als_NYGC`), with dose/time offsets estimated on that line alone. On a single cell line `cor / max_cor = 1`, so single-line `wsRGES` is identical to `sRGES_MBL`. |
+| `sRGES_MBL_71off` | Single Matched Best Line | sRGES on the single Matched Best Line using dose/time offsets estimated across all 71 LINCS cell lines. |
+| `best_MBL` | Single Matched Best Line | Most negative single-instance Connectivity Score (RGES) on the Matched Best Line (no sRGES dose/time offset adjustment). |
+| `best_all` | All 71 LINCS lines | Most negative single-instance Connectivity Score across all LINCS cell lines (sensitive to profiling depth; `best` in case-study per-drug tables). |
+| `wsRGES_chen2017w` | TCGA cancer panels | Weighted sRGES using the published Chen et al. 2017 TCGA cell-line weights (the summarization of `BinChen2017_published`). |
+
 ## Stage-by-stage: the numbered scripts in `src/`
 
 Disease side:

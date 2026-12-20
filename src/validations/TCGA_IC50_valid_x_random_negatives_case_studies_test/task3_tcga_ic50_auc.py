@@ -37,7 +37,7 @@ Controls
 --------
 - Trivial `n_instances` baselines carry no Connectivity Score information: drugs are ranked by
   the number of LINCS instances behind their score, taken from DEG | wsRGES (64-line baseline)
-  and from DEG | srges (matched-line baseline). They are evaluated under Formulation B on
+  and from DEG | sRGES_MBL (matched-line baseline). They are evaluated under Formulation B on
   every panel and subtracted from every core model by paired bootstrap on all drugs and within
   non-cytotoxic drugs alone.
 - Nested logistic regression (unpenalized binomial MLE via analytic gradient and Hessian):
@@ -54,9 +54,9 @@ Models
 Every configuration present in the per-drug tables (DEG, DEG_LM, mith, mith_LM, mith_pw,
 mith_pw_filt, mith_sig and the *_LMdisease blocks, flagged by `is_lmdisease`), the 58-line
 `DEG__binchen_r` scores and the published Chen 2017 sRGES, crossed with every per-drug
-collapse (wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, srges, srges_71off, best,
+collapse (wsRGES, sRGES_all, topline_wsRGES, topline_sRGES, sRGES_MBL, sRGES_MBL_71off, best_MBL,
 best_all, wsRGES_chen2017w, TSR). On the HUH7 panels the collapses computed on the HEPG2 line
-(srges, srges_71off, best) are not evaluated.
+(sRGES_MBL, sRGES_MBL_71off, best_MBL) are not evaluated.
 
 Panels: cancer signature -> validation cell line, IC50 source. Role 'primary' is the
 validation line of each cancer (BRCA_LumA -> MCF7 SD8, LIHC -> HUH7 ChEMBL 37,
@@ -141,37 +141,37 @@ T_100NM, T_1UM, T_10UM = 100.0, 1000.0, 10000.0
 DEG_REF = ('DEG', 'wsRGES')
 BC_MODEL = 'BinChen2017_published | sRGES'
 DEG_MODEL = 'DEG | wsRGES'
-SINGLE_LINE_COLLAPSES = ('srges', 'srges_71off', 'best')
+SINGLE_LINE_COLLAPSES = ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL')
 HUH7_SKIP = set(SINGLE_LINE_COLLAPSES)
 BCR_COLLAPSES_HUH7 = ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
-BCR_COLLAPSES = ('wsRGES', 'srges', 'srges_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+BCR_COLLAPSES = ('wsRGES', 'sRGES_MBL', 'sRGES_MBL_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
 
 BASE_64 = 'baseline_n_instances_64lines'
 BASE_LINE = 'baseline_n_instances_matched_line'
 
 CORE_CONFIGS = ['BinChen2017_published', 'DEG', 'DEG_LM', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig']
-CORE_COLLAPSES = ['wsRGES', 'sRGES_all', 'srges', 'srges_71off', 'best', 'TSR']
+CORE_COLLAPSES = ['wsRGES', 'sRGES_all', 'sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL', 'TSR']
 
 NESTED_REF_MODELS = [
     'BinChen2017_published | sRGES',
     'DEG | wsRGES',
-    'DEG | srges',
+    'DEG | sRGES_MBL',
     'mith | wsRGES',
     'mith_sig | wsRGES',
     'mith_pw_filt | wsRGES',
 ]
 
 CURVE_MODELS = ['BinChen2017_published | sRGES', 'DEG | wsRGES', 'mith | wsRGES', 'mith_LM | sRGES_all',
-                'mith_pw_filt | wsRGES', 'mith_sig | wsRGES', 'DEG | srges', 'mith | srges', 'mith_sig | srges',
+                'mith_pw_filt | wsRGES', 'mith_sig | wsRGES', 'DEG | sRGES_MBL', 'mith | sRGES_MBL', 'mith_sig | sRGES_MBL',
                 BASE_64, BASE_LINE]
 
 HEATMAP_ROWS = [('BinChen2017_published', 'sRGES_published'),
-                ('DEG', 'wsRGES'), ('DEG', 'sRGES_all'), ('DEG', 'srges'), ('DEG', 'best'), ('DEG', 'TSR'),
+                ('DEG', 'wsRGES'), ('DEG', 'sRGES_all'), ('DEG', 'sRGES_MBL'), ('DEG', 'best_MBL'), ('DEG', 'TSR'),
                 ('DEG_LM', 'TSR'),
-                ('mith', 'wsRGES'), ('mith', 'sRGES_all'), ('mith', 'srges'), ('mith', 'best'), ('mith', 'TSR'),
+                ('mith', 'wsRGES'), ('mith', 'sRGES_all'), ('mith', 'sRGES_MBL'), ('mith', 'best_MBL'), ('mith', 'TSR'),
                 ('mith_LM', 'wsRGES'), ('mith_LM', 'sRGES_all'),
                 ('mith_pw', 'wsRGES'), ('mith_pw_filt', 'wsRGES'),
-                ('mith_sig', 'wsRGES'), ('mith_sig', 'sRGES_all'), ('mith_sig', 'srges'), ('mith_sig', 'TSR')]
+                ('mith_sig', 'wsRGES'), ('mith_sig', 'sRGES_all'), ('mith_sig', 'sRGES_MBL'), ('mith_sig', 'TSR')]
 
 
 # ---------------------------------------------------------------- bootstrap / AUC core
@@ -561,9 +561,9 @@ def curve_rows(meta, s, ic50, model, with_a=True, higher_is_active=False):
 # ---------------------------------------------------------------- figures
 
 FIG1_MODELS = ['BinChen2017_published | sRGES', 'DEG | wsRGES', 'mith | wsRGES', 'mith_LM | sRGES_all',
-               'mith_pw_filt | wsRGES', 'mith_sig | wsRGES', 'DEG | srges', 'mith | srges']
+               'mith_pw_filt | wsRGES', 'mith_sig | wsRGES', 'DEG | sRGES_MBL', 'mith | sRGES_MBL']
 
-COLLAPSE_STYLES = {'wsRGES': '-', 'sRGES_all': (0, (5, 1.5)), 'srges': (0, (1, 1)),
+COLLAPSE_STYLES = {'wsRGES': '-', 'sRGES_all': (0, (5, 1.5)), 'sRGES_MBL': (0, (1, 1)),
                    'sRGES_published': '-', 'TSR': (0, (4, 1, 1, 1))}
 
 BASE_LABELS = {BASE_64: 'n_instances baseline (64 lines)',
@@ -883,8 +883,8 @@ def write_summary_md(res, cur, extra_df, chk, drug_class, ic50_all, base_prov):
         'present only in the bulk-TCGA per-drug table and therefore only on the BRCA bulk, COAD, '
         'and HEPG2 panels).')
     add(f'- **Collapses ({len(colls_list)}):** ' + ', '.join(f'`{c}`' for c in colls_list) + '.')
-    add('- On the two HUH7 panels the HEPG2-computed single-line collapses (`srges`, `srges_71off`, '
-        '`best`) are not evaluated, matching the Spearman comparison.')
+    add('- On the two HUH7 panels the HEPG2-computed single-line collapses (`sRGES_MBL`, `sRGES_MBL_71off`, '
+        '`best_MBL`) are not evaluated, matching the Spearman comparison.')
     add('- On `BRCA_LumA → MCF7 (SD8)`, comparisons against the published Chen 2017 sRGES use the '
         'bulk-BRCA published sRGES (the published dataset has no Luminal A split).')
     add('')
@@ -1145,7 +1145,7 @@ def write_summary_md(res, cur, extra_df, chk, drug_class, ic50_all, base_prov):
     # Dynamic summary of BinChen published and DEG | wsRGES nested LR ranges
     bc_lr = nlr_prim[nlr_prim['model'] == BC_MODEL]
     deg_lr = nlr_prim[nlr_prim['model'] == DEG_MODEL]
-    brca_srges = nlr_prim[(nlr_prim['panel'] == 'BRCA_LumA__MCF7__SD8') & (nlr_prim['model'] == 'DEG | srges')]
+    brca_srges = nlr_prim[(nlr_prim['panel'] == 'BRCA_LumA__MCF7__SD8') & (nlr_prim['model'] == 'DEG | sRGES_MBL')]
     wrong_bonf_rows = nlr_prim[(nlr_prim['beta_neg_cs'] < 0) & (nlr_prim['bonferroni_p'] < 0.05)].sort_values('lr_pval')
     if len(wrong_bonf_rows):
         wb_desc = '; '.join(
@@ -1177,7 +1177,7 @@ def write_summary_md(res, cur, extra_df, chk, drug_class, ic50_all, base_prov):
         f'{_fmt(deg_lr["delta_aic_full_minus_null"].max(), 1, signed=True)} '
         f'(suggestive on BRCA_LumA and LIHC → HUH7, but not COAD where ΔAIC is positive; '
         f'unadjusted p = {_fmt_p(deg_lr["lr_pval"].min())}–{_fmt_p(deg_lr["lr_pval"].max())}), '
-        f'whereas single-line `BRCA_LumA DEG | srges` shows no improvement over matched-line depth '
+        f'whereas single-line `BRCA_LumA DEG | sRGES_MBL` shows no improvement over matched-line depth '
         f'(ΔAIC {_fmt(brca_srges[brca_srges["cutoff"]=="10uM"]["delta_aic_full_minus_null"].iloc[0], 1, signed=True)} / '
         f'{_fmt(brca_srges[brca_srges["cutoff"]=="med"]["delta_aic_full_minus_null"].iloc[0], 1, signed=True)}, '
         f'p = {_fmt_p(brca_srges[brca_srges["cutoff"]=="10uM"]["lr_pval"].iloc[0])} / '
@@ -1212,7 +1212,7 @@ def write_summary_md(res, cur, extra_df, chk, drug_class, ic50_all, base_prov):
         'profiling depth" is proven on these panels. Marginally, no core model beats `n_instances` '
         f'alone ({n_mvb_pos10} / {n_mvb}); conditionally, `BinChen2017_published` (all 3 panels) and '
         '`DEG | wsRGES` (BRCA_LumA and LIHC → HUH7, not COAD) '
-        'show suggestive in-sample additive signal on top of `n_instances` (while `BRCA_LumA DEG | srges` '
+        'show suggestive in-sample additive signal on top of `n_instances` (while `BRCA_LumA DEG | sRGES_MBL` '
         'does not), but no favourable nested test survives Bonferroni correction across the primary '
         'panel grid. Held-out depth-matched validation is required to settle the question.')
     add('')
@@ -1418,7 +1418,7 @@ def write_summary_md(res, cur, extra_df, chk, drug_class, ic50_all, base_prov):
         f'excluding zero ({n_mvb_pos10} / {n_mvb} on all drugs, {n_mvb_nc_pos10} / {n_mvb_nc} on '
         f'non-cytotoxic drugs); and (ii) in-sample nested logistic regressions show suggestive '
         f'additive ΔAIC improvements for `BinChen2017_published` (all 3 panels) and `DEG | wsRGES` '
-        f'(BRCA_LumA and LIHC → HUH7, not COAD; not for `BRCA_LumA DEG | srges`), none of which '
+        f'(BRCA_LumA and LIHC → HUH7, not COAD; not for `BRCA_LumA DEG | sRGES_MBL`), none of which '
         f'survive Bonferroni correction ({n_nlr_prim_fav_bonf} / {n_nlr_prim}).')
     add('')
 
@@ -1498,7 +1498,7 @@ def main():
         deg = series(sc_df, *DEG_REF)
 
         base = {BASE_64: n_instances_series(sc_df, 'wsRGES')}
-        base[BASE_LINE] = None if line == 'HUH7' else n_instances_series(sc_df, 'srges')
+        base[BASE_LINE] = None if line == 'HUH7' else n_instances_series(sc_df, 'sRGES_MBL')
 
         # Record provenance agreement of BASE_64 vs 71-line sRGES_all n_instances and Chen 2017 published n
         if pid in PRIMARY:

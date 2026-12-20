@@ -193,20 +193,20 @@ SUMMARIES = [
      '24h / pooled 6h_24h) before the Connectivity Score '
      '(drug_collapsed_before_cs=1).',
      ['TSR', 'drug_collapsed_before_cs=1', 'Koudijs TSR']),
-    ('srges',
-     'sRGES computed on the single cancer cell line matched to the disease (MCF7 '
-     'for BRCA and BRCA_LumA, HEPG2 for LIHC, HT29 for COAD), with the dose/time '
-     'offsets estimated on that line. Cancer panels only.',
-     ['srges', 'matched_line_sRGES']),
-    ('srges_71off',
-     'sRGES on the single matched cancer cell line, using dose/time offsets '
-     'estimated across all 71 LINCS cell lines instead of the matched line alone. '
-     'Cancer panels only.',
-     ['srges_71off', 'matched_line_sRGES_71line_offsets']),
-    ('best',
-     'Most negative single perturbation instance in the matched cancer cell line. '
-     'Cancer panels only.',
-     ['best', 'best_matched_line']),
+    ('sRGES_MBL',
+     'sRGES computed on the single Matched Best Line (MCF7 for BRCA and BRCA_LumA, '
+     'HEPG2 for LIHC, HT29 for COAD, NEU for als_NYGC), with dose/time offsets '
+     'estimated on that line alone. On a single cell line, cell-line weighting '
+     'cancels (cor / max_cor = 1), so single-line wsRGES is identical to sRGES_MBL.',
+     ['sRGES_MBL', 'srges', 'matched_line_sRGES']),
+    ('sRGES_MBL_71off',
+     'sRGES on the single Matched Best Line using dose/time offsets estimated across '
+     'all 71 LINCS cell lines instead of the matched line alone.',
+     ['sRGES_MBL_71off', 'srges_71off', 'matched_line_sRGES_71line_offsets']),
+    ('best_MBL',
+     'Most negative single-instance Connectivity Score (RGES) on the Matched Best '
+     'Line (no sRGES dose/time offset adjustment).',
+     ['best_MBL', 'best', 'best_matched_line']),
     ('best_all',
      'Most negative single perturbation instance across all LINCS cell lines '
      '(sensitive to extreme values for frequently profiled drugs).',
@@ -259,9 +259,9 @@ TCGA_COLLAPSE = {
     'topline_wsRGES': 'topline_wsRGES',
     'topline_sRGES': 'topline_sRGES',
     'TSR': 'TSR',
-    'srges': 'srges',
-    'srges_71off': 'srges_71off',
-    'best': 'best',
+    'sRGES_MBL': 'sRGES_MBL',
+    'sRGES_MBL_71off': 'sRGES_MBL_71off',
+    'best_MBL': 'best_MBL',
     'best_all': 'best_all',
     'wsRGES_chen2017w': 'wsRGES_chen2017w',
 }
@@ -535,7 +535,11 @@ def load_sources():
         srges_k = cs_key_sets[(slug, 'mith', 'sRGES')]
         shared_keys[slug] = tsr_k & srges_k
 
+    als_neu_path = OUT_DIR / 'task2_als_neu_single_line.tsv'
+    als_neu = pd.read_csv(als_neu_path, sep='\t') if als_neu_path.exists() else pd.DataFrame()
+
     return dict(s7=s7, s7d=s7d, t3_auc=t3_auc, lmdis_checks=lmdis_checks,
+                als_neu=als_neu,
                 tcga_counts=tcga_counts, tcga_source=tcga_source,
                 published=published, s3_metrics=s3_metrics,
                 s3_unified_sel=s3_unified_sel, s3_pool=s3_pool,
@@ -581,11 +585,23 @@ def not_applicable_reason(rep, summ, is_cancer, dis_id=None):
                     'signatures (BRCA, LIHC, COAD; the LumA panel is scored against '
                     'the BRCA table).')
         return None
-    if not is_cancer and summ in ('srges', 'srges_71off', 'best', 'wsRGES_chen2017w'):
-        return (f'{summ} needs a single matched cancer cell line or the Chen 2017 '
-                'TCGA cell-line weights, which are not defined for a non-cancer '
-                'disease.')
-    if rep == 'DEG__binchen_r' and summ in ('TSR', 'best', 'best_all'):
+    if not is_cancer and summ == 'wsRGES_chen2017w':
+        return ('wsRGES_chen2017w uses the Chen 2017 TCGA cell-line weights, which '
+                'are not defined for a non-cancer disease.')
+    if not is_cancer and summ in ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'):
+        if dis_id == 'als_NYGC':
+            if rep in ('DEG', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig'):
+                return None
+            return (f'Single-line NEU evaluation in Task 2 covered the 6 core '
+                    f'representations (DEG, mith, mith_LM, mith_pw, mith_pw_filt, '
+                    f'mith_sig); {rep} was not evaluated on single-line NEU.')
+        if dis_id in ('asthma_GSE152004', 'ipf'):
+            return ('Single-line validation is structurally blocked by L1000 '
+                    'sparsity: the strict #1 correlated line NCIH596 (165 drugs, '
+                    '6 h only) has 0 approved positives.')
+        return (f'{summ} requires a single matched cell line with a defined '
+                'benchmark, which is not defined for this disease.')
+    if rep == 'DEG__binchen_r' and summ in ('TSR', 'best_MBL', 'best_all'):
         return ('The binchen_r offset indexing only changes offset-adjusted sRGES '
                 'variants; TSR and single-instance minima are unaffected and '
                 'identical to DEG.')
@@ -955,7 +971,7 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
 
     # The landmark-disease runs on disk (<dis_id>_LM) are single matched-cell-line runs,
     # so they can only support the matched-line summarizations.
-    raw = lm_runs.get((lm_dis_id, base_rep)) if summ in ('srges', 'best') else None
+    raw = lm_runs.get((lm_dis_id, base_rep)) if summ in ('sRGES_MBL', 'best_MBL') else None
     n_lines = len(raw['drug_runs']) if raw else None
     eff_ks = '1-based' if (recomputed_1based and n_ranked is not None) else (
         raw['ks'] if raw else '')
@@ -1030,6 +1046,40 @@ def _lmdis_cell(dis_id, rep, summ, src, lm_runs, syns):
 
 def _case_study_cell(dis_id, rep, summ, src, raw_idx, syns):
     """asthma_GSE152004 / ipf / als_NYGC: approved-drug benchmark."""
+    if dis_id == 'als_NYGC' and summ in ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'):
+        an = src.get('als_neu')
+        hit = an[(an['representation'] == rep) & (an['collapse'] == summ)] if (an is not None and len(an)) else pd.DataFrame()
+        raw = raw_idx.get([dis_id], rep, False)
+        notes = f'raw CS runs: {raw["n_runs"]} ({raw["ks"]} rank convention)' if raw else ''
+        if len(hit):
+            r = hit.iloc[0]
+            n_rk = int(r['n_drugs_ranked'])
+            n_pos = int(r['n_positives_present'])
+            n_pos_tot = int(r['n_positives_total'])
+            n_neg = int(r['n_clean_negatives'])
+            auroc = float(r['single_pos_auroc'])
+            rk_pos = int(r['riluzole_rank'])
+            pct_pos = float(r['riluzole_percentile'])
+            pos_name = str(r['positive_drug'])
+            miss_name = str(r['missing_positive'])
+            cell_name = str(r['cell_line'])
+            det = (f'Single-line {cell_name} (cor=0.605): {n_rk:,} ranked, '
+                   f'{n_pos}/{n_pos_tot} approved ({pos_name} rank {rk_pos} [{pct_pos:.1f}%]; '
+                   f'{miss_name} absent on {cell_name}), {n_neg:,} clean negatives, '
+                   f'single-positive AUROC={auroc:.3f} (descriptive, n=1 positive)')
+            return _cell('eval', n_ranked=n_rk, n_evaluated=n_pos + n_neg,
+                         n_positives_or_ic50=n_pos,
+                         metric_name='auroc_vs_approved_drugs', metric_value=auroc,
+                         metric_panel=f'als_NYGC -> {cell_name} (single-line)',
+                         n_raw_cs_runs=raw['n_runs'] if raw else 0,
+                         n_cell_lines=1,
+                         ks_convention=raw['ks'] if raw else '1-based',
+                         sub_label=f'{n_pos} pos ({cell_name})',
+                         details=det, synonyms=syns,
+                         files=[f'{OUT_DIR.relative_to(conf.BASE_DIR).as_posix()}/task2_als_neu_single_line.tsv'],
+                         notes=notes)
+        return _cell('not_run', details=f'Not run for {dis_id} {rep} | {summ}.', synonyms=syns)
+
     m = src['s3_metrics']
     ev = m[(m['disease'] == dis_id) & (m['representation'] == rep) &
            (m['summary'] == summ)]
@@ -1614,7 +1664,7 @@ def main():
     # LIHC all-line / TSR / published cells must use primary panel LIHC__HUH7__ChEMBL37.
     lihc_primary_rows = table[
         (table['disease'] == 'LIHC') & (table['is_evaluated'])
-        & (~table['summarization'].isin(['srges', 'srges_71off', 'best']))
+        & (~table['summarization'].isin(['sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL']))
     ]
     assert (lihc_primary_rows['metric_panel'] == 'LIHC__HUH7__ChEMBL37').all(), \
         'LIHC non-single-line evaluated cells must use primary panel LIHC__HUH7__ChEMBL37'
@@ -1651,11 +1701,17 @@ def main():
                 n_mismatches += 1
     assert n_mismatches == 0, f'{n_mismatches} TSV-vs-HTML cell mismatches'
 
-    # Verify shared_n <= full_n on every evaluated case-study cell, plus DEG_sig vs DEG parity.
+    # Verify shared_n <= full_n on every evaluated multi-line/TSR case-study cell, plus DEG_sig vs DEG parity.
     for r in data['rows']:
         for slug in CASE_STUDY_SLUGS:
             c = r['cells'][slug]
             if c['status'] != 'eval':
+                continue
+            if r['id'].split('|', 1)[1] in ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'):
+                assert slug == 'als_NYGC', f'unexpected single-line eval on {slug} {r["id"]}'
+                assert c['n_ranked'] == 676 and c['n_positives_or_ic50'] == 1, (
+                    f'unexpected als_NYGC single-line counts for {r["id"]}'
+                )
                 continue
             m_f = re.search(r'full universe: ([\d,]+) ranked', c['details'])
             m_s = re.search(r'shared universe: ([\d,]+) ranked', c['details'])
@@ -1663,6 +1719,13 @@ def main():
             fn = int(m_f.group(1).replace(',', ''))
             sn = int(m_s.group(1).replace(',', ''))
             assert sn <= fn, f'{slug} {r["id"]}: shared_n ({sn}) > full_n ({fn})'
+
+    # All 18 als_NYGC single-line NEU cells (6 core reps x 3 MBL collapses) must be eval.
+    als_mbl = table[(table['disease'] == 'als_NYGC')
+                    & (table['representation'].isin(['DEG', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig']))
+                    & (table['summarization'].isin(['sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL']))]
+    assert len(als_mbl) == 18 and (als_mbl['status'] == 'eval').all(), \
+        'all 18 als_NYGC single-line NEU cells must be eval'
 
     by_id = {r['id']: r for r in data['rows']}
     for summ in ('wsRGES', 'sRGES', 'topline_wsRGES', 'topline_sRGES', 'best_all', 'TSR'):
@@ -1719,10 +1782,10 @@ def main():
         n_gap = int((core7_std['status'] == gap_status).sum())
         assert n_gap == 0, f'core 7 standard models have {n_gap} {gap_status} cells'
 
-    # All *_LMdisease matched-line (srges, best) cells on BRCA, LIHC, COAD must be eval (1-based).
+    # All *_LMdisease matched-line (sRGES_MBL, best_MBL) cells on BRCA, LIHC, COAD must be eval (1-based).
     lmdis_reps = [r[0] for r in REPS if r[2]]
     lmdis_cancers = ('BRCA', 'LIHC', 'COAD')
-    lmdis_summs = ('srges', 'best')
+    lmdis_summs = ('sRGES_MBL', 'best_MBL')
     lmdis_target = table[(table['representation'].isin(lmdis_reps))
                          & (table['disease'].isin(lmdis_cancers))
                          & (table['summarization'].isin(lmdis_summs))]
@@ -1730,7 +1793,7 @@ def main():
     assert len(lmdis_target) == n_expected_lmdis, \
         f'expected {n_expected_lmdis} LMdisease target cells, got {len(lmdis_target)}'
     assert (lmdis_target['status'] == 'eval').all(), \
-        'all *_LMdisease (BRCA, LIHC, COAD) x (srges, best) cells must be eval'
+        'all *_LMdisease (BRCA, LIHC, COAD) x (sRGES_MBL, best_MBL) cells must be eval'
     assert (lmdis_target['ks_convention'] == '1-based').all(), \
         'recomputed landmark-disease evaluated cells must report 1-based rank convention'
 

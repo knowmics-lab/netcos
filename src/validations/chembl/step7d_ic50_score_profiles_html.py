@@ -102,17 +102,17 @@ CLASS_OVERRIDES = {
     'tegafur': 'cytotoxic',      # fluorouracil prodrug, not in the Hub
     'ellipticine': 'cytotoxic',  # DNA intercalator / topoisomerase II inhibitor, not in the Hub
 }
-SINGLE_LINE = {'srges', 'srges_71off', 'best'}
+SINGLE_LINE = {'sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'}
 # Configurations scored against the landmark-only disease signature `<cancer>_LM` (step7e): only the
 # validation-line collapses exist, and only for the MITHrIL configurations (the landmark filter of the
 # disease signature leaves a DEG configuration unchanged).
 LMDIS_REPS = ['mith_LMdisease', 'mith_LM_LMdisease', 'mith_pw_LMdisease']
 LMDIS_COLORS = {'mith_LMdisease': '#16a085', 'mith_LM_LMdisease': '#7f8c8d', 'mith_pw_LMdisease': '#d35400'}
 SYMBOLS = {'wsRGES': 'circle', 'sRGES_all': 'square', 'topline_wsRGES': 'diamond', 'topline_sRGES': 'diamond-open',
-           'srges': 'star', 'srges_71off': 'star-diamond', 'best': 'star-open', 'best_all': 'triangle-up',
+           'sRGES_MBL': 'star', 'sRGES_MBL_71off': 'star-diamond', 'best_MBL': 'star-open', 'best_all': 'triangle-up',
            'wsRGES_chen2017w': 'circle-open', 'TSR': 'x', 'sRGES_published': 'hexagon'}
-DEFAULT_ON = {('BinChen2017_published', 'sRGES_published'), ('DEG', 'wsRGES'), ('DEG', 'srges'),
-              ('mith', 'srges'), ('mith_LM', 'srges')}
+DEFAULT_ON = {('BinChen2017_published', 'sRGES_published'), ('DEG', 'wsRGES'), ('DEG', 'sRGES_MBL'),
+              ('mith', 'sRGES_MBL'), ('mith_LM', 'sRGES_MBL')}
 
 
 def load_hub():
@@ -276,7 +276,7 @@ def main():
         bcr_colls = (
             ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
             if line == 'HUH7'
-            else ('wsRGES', 'srges', 'srges_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
+            else ('wsRGES', 'sRGES_MBL', 'sRGES_MBL_71off', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
         )
         for coll in bcr_colls:
             s = series(bcr, 'DEG', coll)
@@ -394,7 +394,7 @@ function draw(keep){
    hovertemplate:'%{x}<br>IC50 %{y:.4g} nM<br>%{customdata}<extra></extra>'}];
  p.traces.forEach((t,i)=>data.push({x:X,y:pick(t[s]),customdata:pick(t.raw),name:t.labels[k],mode:'markers',yaxis:'y2',
    visible:vis[i]?true:'legendonly',legendgroup:t.cfg,
-   marker:{color:t.color,symbol:t.symbol,size:t.coll==='srges'||t.coll==='srges_71off'||t.coll==='best'?11:8,line:{width:1,color:t.color}},
+   marker:{color:t.color,symbol:t.symbol,size:t.coll==='sRGES_MBL'||t.coll==='sRGES_MBL_71off'||t.coll==='best_MBL'?11:8,line:{width:1,color:t.color}},
    hovertemplate:'%{x}<br>'+t.labels[k]+'<br>score %{customdata:.4f}<extra></extra>'}));
  const y2t={minmax:'score (per-model min–max)',rank:'score (per-model rank percentile)',raw:'score (raw)'}[s];
  Plotly.react('plot',data,{title:{text:p.label+(k==='all'?'':' — '+k.replace('_','-')+' drugs')},hovermode:'closest',
@@ -409,7 +409,7 @@ sc.onchange=()=>{keepVis();draw(true)};
 cl.onchange=()=>{keepVis();draw(true)};
 document.getElementById('all').onclick=()=>{vis=P[sel.value].traces.map(()=>true);draw(true)};
 document.getElementById('none').onclick=()=>{vis=P[sel.value].traces.map(()=>false);draw(true)};
-document.getElementById('single').onclick=()=>{vis=P[sel.value].traces.map(t=>t.coll==='srges'||t.coll==='srges_71off'||t.coll==='best');draw(true)};
+document.getElementById('single').onclick=()=>{vis=P[sel.value].traces.map(t=>t.coll==='sRGES_MBL'||t.coll==='sRGES_MBL_71off'||t.coll==='best_MBL');draw(true)};
 const HEAD=['model','ρ all','n','ρ annotated','n','ρ|class','p','q','ρ cytotoxic','n','ρ non-cytotoxic','n','Δ (non − cyto)','perm p','q'];
 const RHO=new Set([1,3,5,8,10,12]),QCOL={6:7,13:14};
 let sortCol=5,sortDir=-1;

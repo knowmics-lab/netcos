@@ -20,7 +20,7 @@ Design
   the per-instance runs of the other configurations). Known-answer check: the same computation with
   positions 0..r-1 reproduces the stored scores of every run (max |difference| per run, written to
   step7e_lmdis_checks.tsv).
-- Collapses: `best` (most negative instance score) and `srges`
+- Collapses: `best_MBL` (most negative instance score on the matched line) and `sRGES_MBL`
   (final_step_correlations_IC50_CS.collapse_profiles_to_drug, srges_diff_mode 'corrected') over the
   instances of the validation line with dose > 0 and time 6 or 24 h. The all-line collapses
   (wsRGES, wsRGES_chen2017w, sRGES_all, best_all, topline_*) have no `<cancer>_LM` runs on the other
@@ -149,16 +149,17 @@ def score_run(cancer, line, label, cs_run_id, n_rows):
 
 
 def collapse_line(inst, md):
-    """`best` and `srges` of the instances of one run (dose > 0, time 6 or 24 h)."""
+    """`best_MBL` and `sRGES_MBL` of the instances of one run (dose > 0, time 6 or 24 h)."""
     x = inst.assign(LINCS_id=inst['LINCS_id'].astype(str)).merge(md, left_on='LINCS_id', right_on='id')
     for c in ('pert_dose', 'pert_time', 'connectivity_score'):
         x[c] = pd.to_numeric(x[c], errors='coerce')
     x = x[(x['pert_dose'] > 0) & x['pert_time'].isin([6, 24])][['LINCS_id', DRUG, 'connectivity_score']]
     out = []
+    line_label = {'best': 'best_MBL', 'srges': 'sRGES_MBL'}
     for how in LINE_COLLAPSES:
         kw = {'srges_kwargs': {'srges_diff_mode': CORR_MODE}} if how == 'srges' else {}
         s = collapse_profiles_to_drug(x, score_col='connectivity_score', drug_col=DRUG, how=how, **kw)
-        out.append(pd.DataFrame({'collapse': how, DRUG: s[DRUG], 'score': s['connectivity_score'],
+        out.append(pd.DataFrame({'collapse': line_label.get(how, how), DRUG: s[DRUG], 'score': s['connectivity_score'],
                                  'n_instances': s[DRUG].map(x.groupby(DRUG).size()), 'n_cell_lines': 1}))
     return pd.concat(out, ignore_index=True)
 

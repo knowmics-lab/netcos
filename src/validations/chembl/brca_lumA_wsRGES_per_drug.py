@@ -16,7 +16,7 @@ Design
   'wsRGES' (weights OUT_DIR/tcga_brca_lumA_cell_line_weights.tsv, 64 lines),
   'wsRGES_chen2017w' (Chen 2017 BRCA line correlations,
   loader.cor_weights_for_disease('BRCA')), 'sRGES_all', 'best_all' over all
-  lines, 'best' / 'srges' over the validation line MCF7.
+  lines, 'best_MBL' / 'sRGES_MBL' over the matched validation line MCF7.
 - Tables: 'corrected' (every configuration); 'binchen_r' DEG reference: configuration 'DEG', assignment
   'binchen_r', weights of the 58 DepMap lines
   (OUT_DIR/tcga_brca_lumA_cell_line_weights_ccle58.tsv), unfiltered.
@@ -32,7 +32,7 @@ Design
   (conf.LINCS_METADATA_PATH; with dose > 0 and time 6 or 24 h), IC50 rows
   and compounds of the SD8.xlsx BRCA sheet (conf.ic50_file, standard_type
   'IC50', cell_line upper-cased with non-alphanumerics removed), and SD8
-  compounds with an 'srges' score and with a 'TSR' score on that line (DEG,
+  compounds with an 'sRGES_MBL' score and with a 'TSR' score on that line (DEG,
   'corrected'; IC50 values are not read).
 - Recomputation check: the same functions on the bulk BRCA runs of
   OUT_DIR/tcga_wsRGES_cs_runs_used.tsv with the bulk weights are compared with
@@ -216,7 +216,7 @@ if __name__ == '__main__':
     s.to_csv(OUT_DIR / 'brca_lumA_wsRGES_summary.tsv', sep='\t', index=False)
     print(s.round(4).to_string(index=False))
     corr = pd.concat(tabs['corrected'], ignore_index=True)
-    av = availability(md, corr[(corr['config'] == 'DEG') & (corr['collapse'] == 'srges')],
+    av = availability(md, corr[(corr['config'] == 'DEG') & (corr['collapse'] == 'sRGES_MBL')],
                       corr[(corr['config'] == 'DEG') & (corr['collapse'] == 'TSR')])
     av.to_csv(OUT_DIR / 'brca_lumA_breast_line_availability.tsv', sep='\t', index=False)
     print(av.to_string(index=False))

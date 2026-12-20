@@ -94,10 +94,10 @@ TCGA_COLL_ORDER = [
     'sRGES_all',
     'topline_wsRGES',
     'topline_sRGES',
-    'srges',
-    'srges_71off',
+    'sRGES_MBL',
+    'sRGES_MBL_71off',
     'TSR',
-    'best',
+    'best_MBL',
     'best_all',
     'wsRGES_chen2017w',
 ]
@@ -108,8 +108,8 @@ TCGA_CORE_COLLS = {
     'sRGES_all',
     'topline_wsRGES',
     'topline_sRGES',
-    'srges',
-    'srges_71off',
+    'sRGES_MBL',
+    'sRGES_MBL_71off',
     'TSR',
 }
 
@@ -691,7 +691,7 @@ def build_grid_search_data(s7_df):
     }
     matched_sd8_n = {}
     for c, pid in sd8_panel_map.items():
-        hit = s7_df[(s7_df['panel'] == pid) & (s7_df['config'] == 'DEG') & (s7_df['collapse'] == 'srges')]
+        hit = s7_df[(s7_df['panel'] == pid) & (s7_df['config'] == 'DEG') & (s7_df['collapse'] == 'sRGES_MBL')]
         matched_sd8_n[c] = clean(hit.iloc[0]['n_drugs']) if len(hit) else None
 
     # Published Chen et al. (2017, Nat. Commun. 8:16022) Fig. 3 matched-line sRGES values.
@@ -716,8 +716,8 @@ def build_grid_search_data(s7_df):
 
     rows = [
         {
-            'label': 'BinChen2017 Fig. 3 (published, matched-line srges)',
-            'rep': 'BinChen2017_published', 'lm_dis': False, 'coll': 'srges',
+            'label': 'BinChen2017 Fig. 3 (published, matched-line sRGES_MBL)',
+            'rep': 'BinChen2017_published', 'lm_dis': False, 'coll': 'sRGES_MBL',
             'ic50_coll': 'median', 'ic50_scope': 'matched', 'family': 'REF', 'is_ref': True, 'tag': 'FIG 3 REF',
             'cells': fig3_cells,
         },
@@ -729,8 +729,10 @@ def build_grid_search_data(s7_df):
         },
     ]
 
+    grid_coll_map = {'srges': 'sRGES_MBL', 'best': 'best_MBL'}
     for keys, g in sub.groupby(key_cols, sort=True):
-        rep, lm_dis, coll, ic_coll, ic_scope = keys
+        rep, lm_dis, coll_raw, ic_coll, ic_scope = keys
+        coll = grid_coll_map.get(coll_raw, coll_raw)
         dis_tag = 'LMdis' if lm_dis else 'FullDis'
         ic_tag = f'IC50:{ic_coll}/{ic_scope}'
         label = f'{rep} ({dis_tag}) | {coll} [{ic_tag}]'
@@ -972,9 +974,9 @@ const COLL_DESC = {
   sRGES_all: 'Unweighted sRGES across all LINCS cell lines (equal weight = 1) with corrected dose/time offsets.',
   topline_wsRGES: 'Similarity-weighted sRGES restricted to cell lines above the median random correlation cutoff.',
   topline_sRGES: 'Unweighted sRGES restricted to cell lines above the median random correlation cutoff.',
-  srges: 'Matched validation-cell-line sRGES (MCF7 for BRCA, HEPG2 for LIHC, HT29 for COAD), offsets estimated on that line.',
-  srges_71off: 'Matched validation-cell-line sRGES using dose/time offsets estimated across all 71 LINCS cell lines.',
-  best: 'Most negative (strongest reversal) single-instance CS on the matched validation cell line.',
+  sRGES_MBL: 'Matched Best Line sRGES (MCF7 for BRCA/LumA, HEPG2 for LIHC, HT29 for COAD, NEU for ALS), with dose/time offsets estimated on that line.',
+  sRGES_MBL_71off: 'Matched Best Line sRGES using dose/time offsets estimated across all 71 LINCS cell lines.',
+  best_MBL: 'Most negative (strongest reversal) single-instance CS on the Matched Best Line (no sRGES offset adjustment).',
   best_all: 'Most negative (strongest reversal) single-instance CS across all LINCS cell lines.',
   wsRGES_chen2017w: 'Weighted sRGES using Chen 2017 published TCGA cell-line correlation weights with corrected offsets.',
   TSR: 'Transcriptome Signature Reversion: drug signatures collapsed via LMM before computing CS (consensus profiles; no dose/time offsets).',

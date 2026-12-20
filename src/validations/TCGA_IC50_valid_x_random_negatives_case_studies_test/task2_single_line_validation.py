@@ -304,7 +304,7 @@ def enrich_instances(inst, md):
 
 
 def compute_single_line_variants(x, val_line, mode):
-    """Compute srges_71off (71-line offsets, scored on val_line), srges (val_line offsets), and best (val_line)."""
+    """Compute sRGES_MBL_71off (71-line offsets, scored on val_line), sRGES_MBL (val_line offsets), and best_MBL (val_line)."""
     kept = x[(x['pert_dose'] > 0) & (x['pert_time'].isin(VALID_TIMES))]
     kept_line = kept[kept['cell_id'] == val_line]
 
@@ -318,7 +318,7 @@ def compute_single_line_variants(x, val_line, mode):
         srges_diff_mode=mode,
     )
     df71 = pd.DataFrame({
-        'collapse': 'srges_71off',
+        'collapse': 'sRGES_MBL_71off',
         DRUG: s71[DRUG].astype(str),
         'score': s71['sRGES'].astype(float),
         'n_instances': s71['n'].astype(int),
@@ -336,7 +336,7 @@ def compute_single_line_variants(x, val_line, mode):
         srges_diff_mode=mode,
     )
     df1 = pd.DataFrame({
-        'collapse': 'srges',
+        'collapse': 'sRGES_MBL',
         DRUG: s1[DRUG].astype(str),
         'score': s1['sRGES'].astype(float),
         'n_instances': s1['n'].astype(int),
@@ -346,7 +346,7 @@ def compute_single_line_variants(x, val_line, mode):
     # Best (min CS) on val_line kept instances
     g = kept_line.groupby(DRUG)['connectivity_score']
     df_best = pd.DataFrame({
-        'collapse': 'best',
+        'collapse': 'best_MBL',
         DRUG: g.min().index.astype(str),
         'score': g.min().values.astype(float),
         'n_instances': g.size().values.astype(int),
@@ -364,7 +364,7 @@ def compute_single_line_variants(x, val_line, mode):
         x_line, score_col='connectivity_score', drug_col=DRUG, cell_col='cell_id',
     ).to_dict()
 
-    return {'srges_71off': df71, 'srges': df1, 'best': df_best}, {'srges_71off': diff71, 'srges': diff1}
+    return {'sRGES_MBL_71off': df71, 'sRGES_MBL': df1, 'best_MBL': df_best}, {'sRGES_MBL_71off': diff71, 'sRGES_MBL': diff1}
 
 
 # ---------------------------------------------------------------------------
@@ -545,18 +545,18 @@ def run_part_a_als_neu(md, cs_runs_df, mith_sig_used):
         )
         x = enrich_instances(inst, md)
         variants, diffs = compute_single_line_variants(x, cell, 'corrected')
-        als_neu_scores_cache[rep] = variants['srges_71off'].copy()
+        als_neu_scores_cache[rep] = variants['sRGES_MBL_71off'].copy()
 
-        # Verify srges_71off matches stored sRGES_weighted_top_q3 (NEU is sole q3 line for als_NYGC)
+        # Verify sRGES_MBL_71off matches stored sRGES_weighted_top_q3 (NEU is sole q3 line for als_NYGC)
         st_q3 = stored_pd[
             (stored_pd['config'] == rep) & (stored_pd['collapse'] == 'sRGES_weighted_top_q3')
         ].set_index(DRUG)['score']
-        cur71 = variants['srges_71off'].set_index(DRUG)['score']
+        cur71 = variants['sRGES_MBL_71off'].set_index(DRUG)['score']
         assert set(st_q3.index) == set(cur71.index), (rep, len(st_q3), len(cur71))
         diff_q3 = float((st_q3 - cur71.reindex(st_q3.index)).abs().max())
         worst_q3_diff = max(worst_q3_diff, diff_q3)
 
-        for coll in ('srges_71off', 'srges', 'best'):
+        for coll in ('sRGES_MBL_71off', 'sRGES_MBL', 'best_MBL'):
             df = variants[coll]
             rk = s3.to_ranking(kd.key(df[DRUG]), df[DRUG].values, df['score'].values)
             rk['rank'] = rk['score'].rank(method='min')
@@ -607,7 +607,7 @@ def run_part_a_als_neu(md, cs_runs_df, mith_sig_used):
                 'off_high_6': float(d_off.get('high 6', np.nan)),
                 'off_low_24': float(d_off.get('low 24', np.nan)),
                 'off_low_6': float(d_off.get('low 6', np.nan)),
-                'max_abs_diff_vs_stored_top_q3': diff_q3 if coll == 'srges_71off' else np.nan,
+                'max_abs_diff_vs_stored_top_q3': diff_q3 if coll == 'sRGES_MBL_71off' else np.nan,
             })
 
     als_df = pd.DataFrame(rows)
@@ -867,11 +867,11 @@ def run_parts_b_and_c(md, cs_runs_df, mith_sig_used, ic50_panels):
     pre_pd = {}
     for k, path in pd_files.items():
         df = pd.read_csv(path, sep='\t')
-        pre_pd[k] = df[df['collapse'] != 'srges_71off'].reset_index(drop=True)
+        pre_pd[k] = df[df['collapse'] != 'sRGES_MBL_71off'].reset_index(drop=True)
 
     s7_path = B_DIR / 'step7_tcga_ic50_all_models.tsv'
     pre_s7_full = pd.read_csv(s7_path, sep='\t')
-    pre_s7_non71 = pre_s7_full[pre_s7_full['collapse'] != 'srges_71off'].reset_index(drop=True)
+    pre_s7_non71 = pre_s7_full[pre_s7_full['collapse'] != 'sRGES_MBL_71off'].reset_index(drop=True)
     assert len(pre_s7_non71) == 408, f'Expected 408 pre-existing Step 7 rows, got {len(pre_s7_non71)}'
 
     new_blocks = {'tcga_corr': [], 'luma_corr': [], 'tcga_bcr': [], 'luma_bcr': []}
@@ -903,41 +903,41 @@ def run_parts_b_and_c(md, cs_runs_df, mith_sig_used, ic50_panels):
             vars_corr, diffs_corr = compute_single_line_variants(x, vline, 'corrected')
             vars_bcr, _diffs_bcr = compute_single_line_variants(x, vline, 'binchen_r')
 
-            # Sanity-check our recomputed srges against stored srges
+            # Sanity-check our recomputed sRGES_MBL against stored sRGES_MBL
             st_s = st_corr[
-                (st_corr['cancer'] == cancer) & (st_corr['config'] == rep) & (st_corr['collapse'] == 'srges')
+                (st_corr['cancer'] == cancer) & (st_corr['config'] == rep) & (st_corr['collapse'] == 'sRGES_MBL')
             ].set_index(DRUG)['score']
-            cur_s = vars_corr['srges'].set_index(DRUG)['score']
+            cur_s = vars_corr['sRGES_MBL'].set_index(DRUG)['score']
             assert set(st_s.index) == set(cur_s.index), (cancer, rep, len(st_s), len(cur_s))
             worst_srges_recomp_corr = max(worst_srges_recomp_corr, float((st_s - cur_s.reindex(st_s.index)).abs().max()))
             n_srges_checked_corr += 1
 
-            # Ensure srges_71off and srges cover the exact same drug set & n_instances
-            s71_idx = vars_corr['srges_71off'].set_index(DRUG)
-            s1_idx = vars_corr['srges'].set_index(DRUG)
+            # Ensure sRGES_MBL_71off and sRGES_MBL cover the exact same drug set & n_instances
+            s71_idx = vars_corr['sRGES_MBL_71off'].set_index(DRUG)
+            s1_idx = vars_corr['sRGES_MBL'].set_index(DRUG)
             assert set(s71_idx.index) == set(s1_idx.index), (cancer, rep)
             assert (s71_idx['n_instances'] == s1_idx.loc[s71_idx.index, 'n_instances']).all(), (cancer, rep)
 
             new_blocks[corr_key].append(
-                vars_corr['srges_71off'].assign(cancer=cancer, config=rep)[PD_COLS]
+                vars_corr['sRGES_MBL_71off'].assign(cancer=cancer, config=rep)[PD_COLS]
             )
 
             if rep == 'DEG':
                 st_sb = st_bcr[
-                    (st_bcr['cancer'] == cancer) & (st_bcr['config'] == 'DEG') & (st_bcr['collapse'] == 'srges')
+                    (st_bcr['cancer'] == cancer) & (st_bcr['config'] == 'DEG') & (st_bcr['collapse'] == 'sRGES_MBL')
                 ].set_index(DRUG)['score']
-                cur_sb = vars_bcr['srges'].set_index(DRUG)['score']
+                cur_sb = vars_bcr['sRGES_MBL'].set_index(DRUG)['score']
                 assert set(st_sb.index) == set(cur_sb.index), (cancer, 'DEG__binchen_r')
                 worst_srges_recomp_bcr = max(
                     worst_srges_recomp_bcr, float((st_sb - cur_sb.reindex(st_sb.index)).abs().max())
                 )
                 n_srges_checked_bcr += 1
                 new_blocks[bcr_key].append(
-                    vars_bcr['srges_71off'].assign(cancer=cancer, config='DEG')[PD_COLS]
+                    vars_bcr['sRGES_MBL_71off'].assign(cancer=cancer, config='DEG')[PD_COLS]
                 )
 
-            # Part C: before/after offset comparison (binchen_r vs corrected) on srges and srges_71off
-            for coll in ('srges', 'srges_71off'):
+            # Part C: before/after offset comparison (binchen_r vs corrected) on sRGES_MBL and sRGES_MBL_71off
+            for coll in ('sRGES_MBL', 'sRGES_MBL_71off'):
                 sc_c = vars_corr[coll].set_index(DRUG)['score']
                 sc_b = vars_bcr[coll].set_index(DRUG)['score'].reindex(sc_c.index)
                 rho_all = float(spearmanr(sc_c.values, sc_b.values).statistic)
@@ -1018,7 +1018,7 @@ def run_parts_b_and_c(md, cs_runs_df, mith_sig_used, ic50_panels):
         add_df = pd.concat(new_blocks[k], ignore_index=True)
         append_new_blocks(path, add_df)
         post = pd.read_csv(path, sep='\t')
-        post_non71 = post[post['collapse'] != 'srges_71off'].reset_index(drop=True)
+        post_non71 = post[post['collapse'] != 'sRGES_MBL_71off'].reset_index(drop=True)
         pd.testing.assert_frame_equal(
             post_non71, pre_pd[k], check_exact=False, rtol=1e-12, atol=1e-15, check_dtype=False
         )
@@ -1035,7 +1035,7 @@ def run_parts_b_and_c(md, cs_runs_df, mith_sig_used, ic50_panels):
     print('\n=== Part B.2: Re-running Step 7, Step 7d, and Coverage Matrix ===', flush=True)
     s7.main()
     post_s7 = pd.read_csv(s7_path, sep='\t')
-    post_s7_non71 = post_s7[post_s7['collapse'] != 'srges_71off'].reset_index(drop=True)
+    post_s7_non71 = post_s7[post_s7['collapse'] != 'sRGES_MBL_71off'].reset_index(drop=True)
     assert len(post_s7_non71) == 408, len(post_s7_non71)
     assert len(post_s7) == 408 + 35, f'Expected 443 Step 7 rows, got {len(post_s7)}'
     pd.testing.assert_frame_equal(post_s7_non71, pre_s7_non71, check_exact=True)
@@ -1064,7 +1064,7 @@ def build_part_b_comparison_and_plot(s7_df, ic50_panels, audit_df):
         if 'config' not in d:
             d['config'] = 'DEG'
 
-    keep_colls = ('srges', 'srges_71off', 'best', 'wsRGES', 'sRGES_published')
+    keep_colls = ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL', 'wsRGES', 'sRGES_published')
     keep_cfgs = ('BinChen2017_published', 'DEG', 'DEG__binchen_r', 'mith', 'mith_LM', 'mith_pw', 'mith_pw_filt', 'mith_sig')
     pids = [p[0] for p in SINGLE_LINE_TCGA_PANELS]
 
@@ -1088,13 +1088,13 @@ def build_part_b_comparison_and_plot(s7_df, ic50_panels, audit_df):
             cfg_key = cfg
 
         s_cur = s7.series(sc, cfg_key, coll)
-        if coll == 'srges_71off':
-            s_1 = s7.series(sc, cfg_key, 'srges')
+        if coll == 'sRGES_MBL_71off':
+            s_1 = s7.series(sc, cfg_key, 'sRGES_MBL')
             n1, _r1, d1, lo1, hi1, f1 = s7.delta_ci(s_cur, s_1, ic50)
         else:
             n1, d1, lo1, hi1 = (np.nan,) * 4
 
-        if coll in ('srges', 'srges_71off', 'best'):
+        if coll in ('sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'):
             s_w = s7.series(sc, cfg_key, 'wsRGES')
             nw, _rw, dw, low, hiw, fw = s7.delta_ci(s_cur, s_w, ic50)
         else:
@@ -1126,9 +1126,9 @@ def build_part_b_comparison_and_plot(s7_df, ic50_panels, audit_df):
     lfs_style.apply(**{'font.size': 9.5, 'axes.titlesize': 10.2, 'axes.labelsize': 9.5})
     BLUE, RED = lfs_style.BEFORE, lfs_style.AFTER
     coll_specs = [
-        ('srges',       'srges (1-line off.)',  'o', '#0000FF',  0.24),
-        ('srges_71off', 'srges_71off (71-line off.)', 's', '#2E86C1',  0.08),
-        ('best',        'best (matched line)',  '^', '#7D3C98', -0.08),
+        ('sRGES_MBL',       'sRGES_MBL (1-line off.)',  'o', '#0000FF',  0.24),
+        ('sRGES_MBL_71off', 'sRGES_MBL_71off (71-line off.)', 's', '#2E86C1',  0.08),
+        ('best_MBL',        'best_MBL (matched line)',  '^', '#7D3C98', -0.08),
         ('wsRGES',      'wsRGES (64-line)',     'D', '#FF0000', -0.24),
     ]
 
@@ -1149,7 +1149,7 @@ def build_part_b_comparison_and_plot(s7_df, ic50_panels, audit_df):
         ax.axvspan(bc_lo, bc_hi, color='#FADBD8', alpha=0.35, zorder=1)
         ax.axvline(bc_r, color='#C0392B', ls='--', lw=1.25, zorder=2)
 
-        n_single = int(p_df[(p_df['config'] == 'DEG') & (p_df['collapse'] == 'srges')]['n_drugs'].iloc[0])
+        n_single = int(p_df[(p_df['config'] == 'DEG') & (p_df['collapse'] == 'sRGES_MBL')]['n_drugs'].iloc[0])
         n_ws = int(p_df[(p_df['config'] == 'DEG') & (p_df['collapse'] == 'wsRGES')]['n_drugs'].iloc[0])
 
         for yi, rep in zip(y_base, REPS_6):
@@ -1200,7 +1200,7 @@ def build_part_b_comparison_and_plot(s7_df, ic50_panels, audit_df):
     )
 
     fig.suptitle(
-        'TCGA ChEMBL-matched single-line IC50 validation: srges, srges_71off, best vs 64-line wsRGES',
+        'TCGA ChEMBL-matched single-line IC50 validation: sRGES_MBL, sRGES_MBL_71off, best_MBL vs 64-line wsRGES',
         fontsize=12.5, fontweight='bold',
     )
     fig.tight_layout(rect=[0, 0, 1, 0.96])
@@ -1315,7 +1315,7 @@ def run_part_e_independent_checks(cs_runs_df, mith_sig_used, als_neu_cache):
         st = stored_df[
             (stored_df['cancer'] == cancer)
             & (stored_df['config'] == stored_cfg)
-            & (stored_df['collapse'] == 'srges_71off')
+            & (stored_df['collapse'] == 'sRGES_MBL_71off')
         ].set_index(DRUG)['score']
         assert set(indep.index) == set(st.index), (cancer, rep, mode, len(indep), len(st))
         max_d = float((indep - st.reindex(indep.index)).abs().max())
