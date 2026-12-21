@@ -107,11 +107,13 @@ SINGLE_LINE = {'sRGES_MBL', 'sRGES_MBL_71off', 'best_MBL'}
 # validation-line collapses exist, and only for the MITHrIL configurations (the landmark filter of the
 # disease signature leaves a DEG configuration unchanged).
 LMDIS_REPS = ['mith_LMdisease', 'mith_LM_LMdisease', 'mith_pw_LMdisease']
-LMDIS_COLORS = {'mith_LMdisease': '#16a085', 'mith_LM_LMdisease': '#7f8c8d', 'mith_pw_LMdisease': '#d35400'}
+LMDIS_COLORS = {'mith_LMdisease': '#16a085', 'mith_LM_LMdisease': '#7f8c8d', 'mith_pw_LMdisease': '#d35400',
+                'baseline_n_instances_64lines': '#111827', 'baseline_n_instances_matched_line': '#4b5563'}
 SYMBOLS = {'wsRGES': 'circle', 'sRGES_all': 'square', 'topline_wsRGES': 'diamond', 'topline_sRGES': 'diamond-open',
            'sRGES_MBL': 'star', 'sRGES_MBL_71off': 'star-diamond', 'best_MBL': 'star-open', 'best_all': 'triangle-up',
-           'wsRGES_chen2017w': 'circle-open', 'TSR': 'x', 'sRGES_published': 'hexagon'}
-DEFAULT_ON = {('BinChen2017_published', 'sRGES_published'), ('DEG', 'wsRGES'), ('DEG', 'sRGES_MBL'),
+           'wsRGES_chen2017w': 'circle-open', 'TSR': 'x', 'sRGES_published': 'hexagon', 'n_instances': 'cross'}
+DEFAULT_ON = {('BinChen2017_published', 'sRGES_published'), ('baseline_n_instances_64lines', 'n_instances'),
+              ('baseline_n_instances_matched_line', 'n_instances'), ('DEG', 'wsRGES'), ('DEG', 'sRGES_MBL'),
               ('mith', 'sRGES_MBL'), ('mith_LM', 'sRGES_MBL')}
 
 
@@ -273,6 +275,18 @@ def main():
         meta = {'panel': pid, 'cancer': cancer, 'cell_line': line, 'ic50_source': src, 'panel_role': role}
         args = (ic50, order, cls, meta, stats, effects)
         traces = [trace('Chen 2017 published | sRGES', 'BinChen2017_published', 'sRGES_published', ref, *args)]
+        # Trivial LINCS profiling-depth baselines (-n_instances so higher instance count = more negative = stronger reversal)
+        for bname, bcoll, blbl in (
+            ('baseline_n_instances_64lines', 'wsRGES', 'Baseline: n_instances (64 lines)'),
+            ('baseline_n_instances_matched_line', 'sRGES_MBL', 'Baseline: n_instances (matched line)'),
+        ):
+            if bname == 'baseline_n_instances_matched_line' and line == 'HUH7':
+                continue
+            bsub = sc[(sc['config'] == 'DEG') & (sc['collapse'] == bcoll)]
+            if len(bsub):
+                bs = -bsub.set_index(bsub['pert_iname'].astype(str))['n_instances'].astype(float)
+                bs = bs[~bs.index.duplicated(keep='first')]
+                traces.append(trace(blbl, bname, 'n_instances', bs, *args))
         bcr_colls = (
             ('wsRGES', 'sRGES_all', 'wsRGES_chen2017w', 'topline_wsRGES', 'topline_sRGES')
             if line == 'HUH7'
