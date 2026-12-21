@@ -58,8 +58,8 @@ SLUG = 'TCGA_IC50_valid_x_random_negatives_case_studies_test'
 S7_DIR = conf.BINCHEN_VALIDATION_OUT_DIR
 S3_DIR = conf.OOUT_DIR / 'validations' / SLUG
 LOGS_DIR = conf.LOGS_DIR
-OUT_HTML = S3_DIR / 'interactive_heatmaps_step3_and_step7.html'
-MIRROR_HTML = conf.OOUT_DIR / SLUG / 'interactive_heatmaps_step3_and_step7.html'
+OUT_HTML = S3_DIR / 'interactive_heatmaps.html'
+MIRROR_HTML = conf.OOUT_DIR / SLUG / 'interactive_heatmaps.html'
 
 TCGA_PANELS = [
     ('BRCA_LumA__MCF7__SD8', 'BRCA_LumA / MCF7 (SD8)'),
@@ -767,6 +767,149 @@ def _run_date_from_id(rid, fallback_dt=''):
     return str(fallback_dt)[:10] if fallback_dt else ''
 
 
+def build_step9_data():
+    """Load Step 9 TCGA IC50 multi-representation regression tables (if present)."""
+    p_pooled = S3_DIR / 'step9_tcga_ic50_regression_pooled_cv.tsv'
+    p_loco = S3_DIR / 'step9_tcga_ic50_regression_loco.tsv'
+    p_weights = S3_DIR / 'step9_tcga_ic50_regression_weights.tsv'
+    p_conf = S3_DIR / 'step9_tcga_ic50_regression_confound_controls.tsv'
+    p_s3 = S3_DIR / 'step9_tcga_ic50_regression_step3_transfer.tsv'
+    if not all(p.exists() for p in (p_pooled, p_loco, p_weights, p_conf, p_s3)):
+        return None
+
+    pooled = pd.read_csv(p_pooled, sep='\t')
+    loco = pd.read_csv(p_loco, sep='\t')
+    weights = pd.read_csv(p_weights, sep='\t')
+    conf_df = pd.read_csv(p_conf, sep='\t')
+    s3_df = pd.read_csv(p_s3, sep='\t')
+
+    def fv(x):
+        return None if pd.isna(x) else round(float(x), 4)
+
+    panel_sets = {
+        'primary': {
+            'label': 'Primary 3-Cancer Set (n = 291)',
+            'panels': [
+                {'id': 'BRCA_LumA__MCF7__SD8', 'short': 'BRCA_LumA'},
+                {'id': 'LIHC__HUH7__ChEMBL37', 'short': 'LIHC (HUH7)'},
+                {'id': 'COAD__HT29__SD8', 'short': 'COAD'},
+            ],
+        },
+        'binchen2017': {
+            'label': 'Bin Chen 2017 Reference Set (n = 234)',
+            'panels': [
+                {'id': 'BRCA__MCF7__SD8', 'short': 'BRCA bulk'},
+                {'id': 'LIHC__HEPG2__SD8', 'short': 'LIHC (HEPG2)'},
+                {'id': 'COAD__HT29__SD8', 'short': 'COAD'},
+            ],
+        },
+    }
+
+    reg_by_set = {}
+    conf_by_set = {}
+    for pset, meta in panel_sets.items():
+        p_sub = pooled[pooled['panel_set'] == pset]
+        l_sub = loco[loco['panel_set'] == pset]
+        w_sub = weights[weights['panel_set'] == pset]
+        w_map = {(r['feature_set'], r['model']): r for _, r in w_sub.iterrows()}
+
+        # Unique (feature_set, model) preserving order
+        seen = []
+        for _, r in p_sub[p_sub['scope'] == 'pooled_3cancers'].iterrows():
+            k = (str(r['feature_set']), str(r['model']))
+            if k not in seen:
+                seen.append(k)
+
+        rows = []
+        for fset, mname in seen:
+            pr_all = p_sub[(p_sub['feature_set'] == fset) & (p_sub['model'] == mname)]
+            pr_pool = pr_all[pr_all['scope'] == 'pooled_3cancers'].iloc[0]
+            fam = str(pr_pool['family'])
+            is_base = fam == 'single_baseline'
+            pan_oof = {}
+            for pm in meta['panels']:
+                hit = pr_all[pr_all['scope'] == pm['id']]
+                if len(hit):
+                    h = hit.iloc[0]
+                    pan_oof[pm['id']] = {
+                        'r': fv(h['oof_spearman_r']), 'lo': fv(h['r_ci_lo']), 'hi': fv(h['r_ci_hi']),
+                        'p': fv(h['oof_spearman_p']), 'n': int(h['n_rows']),
+                        'd_deg': fv(h['delta_vs_deg']), 'd_nin': fv(h['delta_vs_ninst']),
+                    }
+            pan_loco = {}
+            loco_vals = []
+            if not is_base:
+                lr_all = l_sub[(l_sub['feature_set'] == fset) & (l_sub['model'] == mname)]
+                for pm in meta['panels']:
+                    hit = lr_all[lr_all['test_panel'] == pm['id']]
+                    if len(hit):
+                        h = hit.iloc[0]
+                        rv = fv(h['loco_spearman_r'])
+                        if rv is not None:
+                            loco_vals.append(rv)
+                        pan_loco[pm['id']] = {
+                            'r': rv, 'lo': fv(h['r_ci_lo']), 'hi': fv(h['r_ci_hi']),
+                            'p': fv(h['loco_spearman_p']), 'n': int(h['n_test']),
+                            'd_deg': fv(h['delta_vs_deg']), 'w': str(h['weights']),
+                            'neg': bool(h['any_neg_weight']),
+                        }
+            wr = w_map.get((fset, mname))
+            w_obj = None
+            if wr is not None:
+                w_obj = {
+                    'mith': fv(wr['w_mith']), 'pw': fv(wr['w_mith_pw_filt']),
+                    'sig': fv(wr['w_mith_sig']), 'deg': fv(wr['w_DEG']),
+                    'neg': bool(wr['any_neg_weight']),
+                }
+            rows.append({
+                'label': mname if is_base else f'{mname} ({fset})',
+                'model': mname, 'feature_set': fset, 'family': fam,
+                'is_base': is_base,
+                'pool_r': fv(pr_pool['oof_spearman_r']),
+                'pool_lo': fv(pr_pool['r_ci_lo']), 'pool_hi': fv(pr_pool['r_ci_hi']),
+                'pool_p': fv(pr_pool['oof_spearman_p']), 'pool_n': int(pr_pool['n_rows']),
+                'pool_r2': fv(pr_pool['oof_r2']), 'pool_rmse': fv(pr_pool['oof_rmse']),
+                'd_deg': fv(pr_pool['delta_vs_deg']), 'd_deg_lo': fv(pr_pool['delta_deg_ci_lo']), 'd_deg_hi': fv(pr_pool['delta_deg_ci_hi']),
+                'd_nin': fv(pr_pool['delta_vs_ninst']),
+                'any_neg': bool(pr_pool['any_neg_weight']),
+                'pan_oof': pan_oof,
+                'pan_loco': pan_loco,
+                'loco_mean': round(float(np.mean(loco_vals)), 4) if loco_vals else None,
+                'weights': w_obj,
+            })
+        reg_by_set[pset] = rows
+
+        c_rows = []
+        for _, cr in conf_df[conf_df['panel_set'] == pset].iterrows():
+            c_rows.append({
+                'model': str(cr['model']), 'n': int(cr['n_annotated_rows']),
+                'r': fv(cr['oof_spearman_r']), 'lo': fv(cr['r_ci_lo']), 'hi': fv(cr['r_ci_hi']),
+                'r2': fv(cr['oof_r2']),
+                'dr': fv(cr['delta_r_vs_confounds']), 'dlo': fv(cr['delta_ci_lo']), 'dhi': fv(cr['delta_ci_hi']),
+            })
+        conf_by_set[pset] = c_rows
+
+    s3_rows = []
+    for _, r in s3_df.iterrows():
+        s3_rows.append({
+            'train_set': str(r['train_panel_set']), 'feature_set': str(r['feature_set']),
+            'model': str(r['model']), 'family': str(r['family']),
+            'universe': str(r['universe']),
+            'is_ref': str(r['train_panel_set']) == 'reference',
+            'au_pd': fv(r['per_disease_auroc']), 'pau10': fv(r['per_disease_pauroc10']),
+            'au_pr': fv(r['pooled_raw_auroc']),
+            'asthma': fv(r['asthma_auroc']), 'ipf': fv(r['ipf_auroc']), 'als': fv(r['als_auroc']),
+            'weights': str(r['weights']),
+        })
+
+    return {
+        'panel_sets': panel_sets,
+        'reg': reg_by_set,
+        'confounds': conf_by_set,
+        'step3_transfer': s3_rows,
+    }
+
+
 def build_grid_search_data(s7_df):
     """Exploratory legacy-rank-convention bin_chen grid runs from the IC50 correlation log."""
     df = pd.read_csv(LOGS_DIR / 'BinChen2017_chembl_validation_IC50_correlation_runs.tsv', sep='\t', dtype=str)
@@ -992,7 +1135,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>NetCoS Interactive Sortable Heatmaps — Step 3, Step 7 &amp; TCGA IC50 ROC/AUC</h1>
+  <h1>NetCoS Interactive Sortable Heatmaps</h1>
   <p>Click any column header to sort best-on-top (click again to reverse) &bull; Hover cells for exact stats &amp; CIs</p>
 </header>
 
@@ -1002,6 +1145,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <button class="tab" data-tab="s3_pau">Step 3: Early-Recall pAUROC</button>
   <button class="tab" data-tab="s3_pos_sh" id="tab-pos-sh">Step 3: Positive Drugs — Shared</button>
   <button class="tab" data-tab="s3_pos_fu" id="tab-pos-fu">Step 3: Positive Drugs — Full</button>
+  <button class="tab" data-tab="s9_reg">Step 9: TCGA IC50 Regression</button>
+  <button class="tab" data-tab="s9_s3">Step 9 &rarr; Case Studies (Frozen Transfer)</button>
   <button class="tab" data-tab="grid">Exploratory Grid Search (Legacy)</button>
 </div>
 
@@ -1035,6 +1180,11 @@ const state = {
   g_iccoll: 'ALL',     // ALL, median, best
   g_icscope: 'ALL',    // ALL, matched, all_lines
   g_pin_ref: true,
+  s9_pset: 'primary',  // primary, binchen2017
+  s9_fset: 'ALL',      // ALL, core4, mith3
+  s9_pin_base: true,
+  s9_s3_univ: 'shared', // shared, full
+  s9_s3_tset: 'ALL',    // ALL, primary, binchen2017
   // Per-tab-group multi-select filters: null = all selected; Set<string> = explicit subset.
   filters: {
     s7: { reps: null, colls: null },
@@ -1360,6 +1510,12 @@ function passesFacets(r, grp) {
 function renderFilterPanels() {
   _pillTips = [];
   const fp = document.getElementById('filter-panels');
+  if (state.tab === 's9_reg' || state.tab === 's9_s3') {
+    fp.innerHTML = '';
+    fp.style.display = 'none';
+    return;
+  }
+  fp.style.display = '';
   const grp = tabGroup(state.tab);
   const rows = getTabRowsForFacets();
   const f = computeFacets(rows);
@@ -1491,6 +1647,39 @@ function renderControls() {
       <label><input type="checkbox" ${state.g_pin_ref?'checked':''} onchange="state.g_pin_ref=this.checked;render()"> Pin Fig. 3/4 refs</label>
     </div>`;
     lb.innerHTML = '<div class="legacy-banner"><strong>Exploratory Grid Search (legacy rank convention; superseded by Step 7)</strong> &mdash; These May/Nov 2026 grid-search runs pre-date the current 1-based rank convention and are retained for exploratory comparison only; use the <em>Step 7</em> and <em>TCGA IC50 ROC/AUC</em> tabs for current results.</div>';
+  } else if (state.tab === 's9_reg') {
+    html += `<div class="ctrl-group">
+      <button class="btn ${state.s9_pset==='primary'?'active':''}" onclick="state.s9_pset='primary';render()">Primary 3-Cancer (n=291)</button>
+      <button class="btn ${state.s9_pset==='binchen2017'?'active':''}" onclick="state.s9_pset='binchen2017';render()">Bin Chen 2017 Ref (n=234)</button>
+    </div>`;
+    html += `<div class="ctrl-group">
+      <button class="btn ${state.s9_fset==='ALL'?'active':''}" onclick="state.s9_fset='ALL';render()">All feature sets</button>
+      <button class="btn ${state.s9_fset==='core4'?'active':''}" onclick="state.s9_fset='core4';render()">core4 (mith+pw_filt+sig+DEG)</button>
+      <button class="btn ${state.s9_fset==='mith3'?'active':''}" onclick="state.s9_fset='mith3';render()">mith3 (MITHrIL-only)</button>
+    </div>`;
+    html += `<div class="ctrl-group">
+      <label><input type="checkbox" ${state.s9_pin_base?'checked':''} onchange="state.s9_pin_base=this.checked;render()"> Pin single baselines at top</label>
+    </div>`;
+    const cRows = (DATA.step9 && DATA.step9.confounds[state.s9_pset]) || [];
+    const chips = cRows.map(cr => {
+      const drStr = cr.dr === 0 ? 'ref' : `&Delta;&rho;=${cr.dr>=0?'+':''}${cr.dr.toFixed(3)} [${cr.dlo.toFixed(3)}, ${cr.dhi.toFixed(3)}]`;
+      return `<span class="meta-chip">${escHtml(cr.model)}: <b>&rho;=${cr.r.toFixed(3)}</b> (R&sup2;=${cr.r2.toFixed(3)}, ${drStr})</span>`;
+    }).join('');
+    lb.innerHTML = `<div class="meta-strip">
+      <div class="meta-strip-hdr">Incremental Confound Control (annotated drugs, pooled drug-grouped 5-fold OOF) <span class="meta-strip-takehome">&mdash; Positive-weight regressions (Pos_*) enforce w &ge; 0 to preserve the biological reversal sign; red weights flag negative sign-flips in unconstrained models.</span></div>
+      <div class="meta-chips">${chips}</div>
+    </div>`;
+  } else if (state.tab === 's9_s3') {
+    html += `<div class="ctrl-group">
+      <button class="btn ${state.s9_s3_univ==='shared'?'active':''}" onclick="state.s9_s3_univ='shared';render()">Shared universe</button>
+      <button class="btn ${state.s9_s3_univ==='full'?'active':''}" onclick="state.s9_s3_univ='full';render()">Full universe</button>
+    </div>`;
+    html += `<div class="ctrl-group">
+      <button class="btn ${state.s9_s3_tset==='ALL'?'active':''}" onclick="state.s9_s3_tset='ALL';render()">All TCGA train sets</button>
+      <button class="btn ${state.s9_s3_tset==='primary'?'active':''}" onclick="state.s9_s3_tset='primary';render()">Primary TCGA weights</button>
+      <button class="btn ${state.s9_s3_tset==='binchen2017'?'active':''}" onclick="state.s9_s3_tset='binchen2017';render()">Bin Chen 2017 weights</button>
+    </div>`;
+    lb.textContent = 'Frozen cross-domain transfer: weights fit on the 3-cancer TCGA IC50 sets are applied without refitting to Asthma, IPF, and ALS wsRGES scores. Reference single models (mith|wsRGES = 0.766 shared) are pinned at top.';
   } else {
     const mSh = DATA.step3_meta.shared;
     const mFu = DATA.step3_meta.full;
@@ -1982,10 +2171,188 @@ function renderGrid() {
   document.getElementById('table-wrap').innerHTML = html;
 }
 
+function renderStep9Reg() {
+  if (!DATA.step9) {
+    document.getElementById('table-wrap').innerHTML = '<p style="padding:16px">Step 9 regression tables not found.</p>';
+    return;
+  }
+  const pmeta = DATA.step9.panel_sets[state.s9_pset];
+  const panels = pmeta.panels;
+  const rows0 = DATA.step9.reg[state.s9_pset] || [];
+  const q = state.search.trim().toLowerCase();
+  let filtered = rows0.filter(r => {
+    if (!r.is_base && state.s9_fset !== 'ALL' && r.feature_set !== state.s9_fset) return false;
+    if (q && !r.label.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const baseRows = state.s9_pin_base ? filtered.filter(r => r.is_base) : [];
+  let mainRows = state.s9_pin_base ? filtered.filter(r => !r.is_base) : filtered.slice();
+
+  const getVal = (r, col) => {
+    if (col === 'pool_r') return r.pool_r;
+    if (col === 'pool_r2') return r.pool_r2;
+    if (col === 'loco_mean') return r.loco_mean;
+    if (col.startsWith('oof:')) return (r.pan_oof[col.slice(4)] || {}).r ?? null;
+    if (col.startsWith('loco:')) return (r.pan_loco[col.slice(5)] || {}).r ?? null;
+    return null;
+  };
+  if (state.sortCol) {
+    const dir = state.sortDir === 'desc' ? -1 : 1;
+    mainRows.sort((a, b) => {
+      const va = getVal(a, state.sortCol), vb = getVal(b, state.sortCol);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return (va - vb) * dir;
+    });
+  }
+  const allRows = [...baseRows, ...mainRows];
+
+  const thSort = (id, title, sub) => {
+    const cls = state.sortCol === id ? (state.sortDir === 'desc' ? 'sort-desc' : 'sort-asc') : '';
+    return `<th class="${cls}" onclick="setSort('${id}','desc')">${title}<span class="sub">${sub}</span></th>`;
+  };
+  let html = `<table><thead><tr>
+    <th style="text-align:left">Model (wsRGES features)<span class="sub">${allRows.length} rows</span></th>
+    ${thSort('pool_r', 'Pooled OOF &rho;', '5-fold drug-grp')}
+    ${thSort('pool_r2', 'OOF R&sup2;', 'z-scored y')}
+    ${panels.map(p => thSort('oof:' + p.id, p.short, 'Pooled OOF')).join('')}
+    ${thSort('loco_mean', 'LOCO Mean', '3-cancer avg')}
+    ${panels.map(p => thSort('loco:' + p.id, p.short, 'LOCO test')).join('')}
+    <th>Full-set weights<span class="sub">mith / pw / sig / DEG</span></th>
+  </tr></thead><tbody>`;
+
+  for (const r of allRows) {
+    const rowCls = r.is_base ? 'base-row' : '';
+    let badge = '';
+    if (r.is_base) badge = '<span class="badge badge-base">BASELINE</span>';
+    else if (r.family === 'primary_pos') badge = '<span class="badge badge-mith">POS w&ge;0</span>';
+    else if (r.family === 'baseline') badge = '<span class="badge badge-ref">0-PARAM</span>';
+    else badge = '<span class="badge badge-deg">UNCONSTR</span>';
+    if (r.any_neg) badge += '<span class="badge" style="background:#fdecea;color:#b71c1c">NEG w</span>';
+
+    html += `<tr class="${rowCls}"><td>${escHtml(r.label)}${badge}</td>`;
+
+    // Pooled OOF rho
+    const stP = colorScale(r.pool_r, -0.4, 0.55, RDBU_R);
+    const dDegStr = r.d_deg != null ? `<br><b>&Delta;&rho; vs DEG|wsRGES:</b> ${r.d_deg>=0?'+':''}${r.d_deg.toFixed(3)}${fmtCI(r.d_deg_lo, r.d_deg_hi, 3)}` : '';
+    const pTip = regTip(`<b>${escHtml(r.label)}</b><br>Pooled 5-fold drug-grouped OOF (n=${r.pool_n})<br><b>Spearman &rho;:</b> ${fmtF(r.pool_r, 3)}${fmtCI(r.pool_lo, r.pool_hi, 3)} (p=${fmtP(r.pool_p)})<br><b>OOF R&sup2;:</b> ${fmtF(r.pool_r2, 3)} | <b>RMSE:</b> ${fmtF(r.pool_rmse, 3)}${dDegStr}`);
+    html += `<td style="background:${stP.bg};color:${stP.fg}" onmouseenter="showTipIdx(event,${pTip})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${fmtF(r.pool_r, 3)}${sigStars(r.pool_p)}</td>`;
+
+    // OOF R2
+    html += r.pool_r2 == null ? `<td class="cell-na">—</td>` : `<td>${r.pool_r2.toFixed(3)}</td>`;
+
+    // Per-panel pooled OOF
+    for (const p of panels) {
+      const c = r.pan_oof[p.id];
+      if (!c || c.r == null) { html += `<td class="cell-na">—</td>`; continue; }
+      const st = colorScale(c.r, -0.4, 0.65, RDBU_R);
+      const tip = regTip(`<b>${escHtml(r.label)}</b><br>${escHtml(p.short)} (Pooled OOF, n=${c.n})<br><b>&rho;:</b> ${c.r.toFixed(3)}${fmtCI(c.lo, c.hi, 3)} (p=${fmtP(c.p)})`);
+      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event,${tip})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${c.r.toFixed(2)}${sigStars(c.p)}</td>`;
+    }
+
+    // LOCO mean
+    if (r.loco_mean == null) {
+      html += `<td class="cell-na">—</td>`;
+    } else {
+      const stL = colorScale(r.loco_mean, -0.4, 0.55, RDBU_R);
+      html += `<td style="background:${stL.bg};color:${stL.fg}">${r.loco_mean.toFixed(3)}</td>`;
+    }
+
+    // Per-panel LOCO
+    for (const p of panels) {
+      const c = r.pan_loco[p.id];
+      if (!c || c.r == null) { html += `<td class="cell-na">—</td>`; continue; }
+      const st = colorScale(c.r, -0.4, 0.65, RDBU_R);
+      const tip = regTip(`<b>${escHtml(r.label)}</b><br>LOCO held-out: ${escHtml(p.short)} (n=${c.n})<br><b>&rho;:</b> ${c.r.toFixed(3)}${fmtCI(c.lo, c.hi, 3)} (p=${fmtP(c.p)})<br><b>&Delta;&rho; vs DEG:</b> ${c.d_deg>=0?'+':''}${fmtF(c.d_deg, 3)}<br><b>Trained weights:</b> ${escHtml(c.w)}`);
+      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event,${tip})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${c.r.toFixed(2)}${sigStars(c.p)}</td>`;
+    }
+
+    // Full-set weights cell
+    if (!r.weights) {
+      html += `<td class="cell-na">—</td>`;
+    } else {
+      const wParts = [
+        ['mith', r.weights.mith], ['pw', r.weights.pw], ['sig', r.weights.sig], ['DEG', r.weights.deg]
+      ].filter(x => x[1] != null).map(([k, v]) => {
+        const style = v < -1e-6 ? 'color:#b71c1c;font-weight:700' : (v > 0.05 ? 'font-weight:700' : 'color:#888');
+        return `<span style="${style}">${k}:${v.toFixed(2)}</span>`;
+      }).join(' ');
+      html += `<td style="text-align:left;font-size:11px;white-space:nowrap">${wParts}</td>`;
+    }
+    html += `</tr>`;
+  }
+  html += `</tbody></table>`;
+  document.getElementById('table-wrap').innerHTML = html;
+}
+
+function renderStep9Step3Transfer() {
+  if (!DATA.step9) {
+    document.getElementById('table-wrap').innerHTML = '<p style="padding:16px">Step 9 transfer table not found.</p>';
+    return;
+  }
+  const q = state.search.trim().toLowerCase();
+  let filtered = DATA.step9.step3_transfer.filter(r => {
+    if (r.universe !== state.s9_s3_univ) return false;
+    if (!r.is_ref && state.s9_s3_tset !== 'ALL' && r.train_set !== state.s9_s3_tset) return false;
+    const lbl = r.is_ref ? r.model : `${r.model} (${r.train_set} ${r.feature_set})`;
+    if (q && !lbl.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const refs = filtered.filter(r => r.is_ref);
+  let mainRows = filtered.filter(r => !r.is_ref);
+  if (state.sortCol) {
+    const dir = state.sortDir === 'desc' ? -1 : 1;
+    mainRows.sort((a, b) => ((a[state.sortCol] ?? -99) - (b[state.sortCol] ?? -99)) * dir);
+  }
+  const allRows = [...refs, ...mainRows];
+
+  const cols = [
+    { id: 'au_pd', label: 'per_disease', sub: 'AUROC', min: 0.25, max: 0.85, stops: VIRIDIS },
+    { id: 'pau10', label: 'pAUROC@10%', sub: 'per_dis', min: 0, max: 0.35, stops: YLGNBU },
+    { id: 'au_pr', label: 'pooled_raw', sub: 'AUROC', min: 0.25, max: 0.85, stops: VIRIDIS },
+    { id: 'asthma', label: 'Asthma', sub: 'AUROC', min: 0.2, max: 0.9, stops: VIRIDIS },
+    { id: 'ipf', label: 'IPF', sub: 'AUROC', min: 0.2, max: 0.9, stops: VIRIDIS },
+    { id: 'als', label: 'ALS', sub: 'AUROC', min: 0.0, max: 1.0, stops: VIRIDIS },
+  ];
+
+  let html = `<table><thead><tr><th style="text-align:left">Model (frozen TCGA weights &rarr; Case Studies)<span class="sub">${allRows.length} rows (${state.s9_s3_univ})</span></th>`;
+  for (const col of cols) {
+    const cls = state.sortCol === col.id ? (state.sortDir === 'desc' ? 'sort-desc' : 'sort-asc') : '';
+    html += `<th class="${cls}" onclick="setSort('${col.id}','desc')">${col.label}<span class="sub">${col.sub}</span></th>`;
+  }
+  html += `<th>Frozen weights</th></tr></thead><tbody>`;
+
+  for (const r of allRows) {
+    const lbl = r.is_ref ? r.model : `${r.model} (${r.train_set} · ${r.feature_set})`;
+    const rowCls = r.is_ref ? 'ref-row' : '';
+    let badge = '';
+    if (r.is_ref) badge = '<span class="badge badge-ref">REF</span>';
+    else if (r.family === 'primary_pos') badge = '<span class="badge badge-mith">POS w&ge;0</span>';
+    else if (r.family === 'baseline') badge = '<span class="badge badge-base">0-PARAM</span>';
+    else badge = '<span class="badge badge-deg">UNCONSTR</span>';
+    html += `<tr class="${rowCls}"><td>${escHtml(lbl)}${badge}</td>`;
+    for (const col of cols) {
+      const v = r[col.id];
+      if (v == null) { html += `<td class="cell-na">—</td>`; continue; }
+      const st = colorScale(v, col.min, col.max, col.stops);
+      const tip = regTip(`<b>${escHtml(lbl)}</b><br>${col.label} (${state.s9_s3_univ}): <b>${v.toFixed(3)}</b><br><b>Weights:</b> ${escHtml(r.weights)}`);
+      html += `<td style="background:${st.bg};color:${st.fg}" onmouseenter="showTipIdx(event,${tip})" onmousemove="moveTip(event)" onmouseleave="hideTip()">${v.toFixed(3)}</td>`;
+    }
+    html += `<td style="text-align:left;font-size:11px;white-space:nowrap">${escHtml(r.weights)}</td></tr>`;
+  }
+  html += `</tbody></table>`;
+  document.getElementById('table-wrap').innerHTML = html;
+}
+
 function renderTable() {
   _tips = [];
   if (state.tab === 's7') renderStep7();
   else if (state.tab === 't3_auc') renderTask3Auc();
+  else if (state.tab === 's9_reg') renderStep9Reg();
+  else if (state.tab === 's9_s3') renderStep9Step3Transfer();
   else if (state.tab === 'grid') renderGrid();
   else if (state.tab === 's3_au') renderStep3Summary('au');
   else if (state.tab === 's3_pau') renderStep3Summary('pau');
@@ -2021,6 +2388,7 @@ def main():
     payload = {
         'step7': build_step7_data(s7_df, badges),
         'task3_auc': build_task3_auc_data(badges),
+        'step9': build_step9_data(),
         'grid': build_grid_search_data(s7_df),
         'step3_summary': step3_summary,
         'step3_meta': step3_meta,
