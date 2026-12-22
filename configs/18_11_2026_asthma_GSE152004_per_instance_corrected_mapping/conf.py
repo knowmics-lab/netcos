@@ -322,7 +322,8 @@ srges_diff_mode = "corrected"
 srges_use_cor = False
 
 # Default output directory for binchen2017 validation reports.
-BINCHEN_VALIDATION_OUT_DIR = OOUT_DIR / "binchen2017_validation"
+BINCHEN_VALIDATION_OUT_DIR = OOUT_DIR / "validations" / "binchen2017"
+BINCHEN_VALIDATION_IMG_DIR = IMG_DIR / "validations" / "binchen2017"
 
 
 ###############################################################################
